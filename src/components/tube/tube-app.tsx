@@ -52,10 +52,14 @@ import type {
   ProgressEntry,
   SortMode,
   Tier,
-  TierFilter,
   TubeData,
   Vid,
 } from "./types";
+import {
+  bestScore,
+  buildPersonal,
+  channelMedianViews,
+} from "./ranking";
 import {
   chanName,
   fmtAge,
@@ -79,7 +83,6 @@ interface UrlParams {
   v?: string;
   view?: string;
   c?: string;
-  tier?: string;
   uw?: string;
   s?: string;
   q?: string;
@@ -94,12 +97,9 @@ function parseUrl(search: string): UrlParams {
   if (view === "history" || view === "saved") p.view = view;
   const c = sp.get("c");
   if (c) p.c = c;
-  const tier = sp.get("tier");
-  if (tier && (tier === "all" || tier === "curated" || (TIERS as string[]).includes(tier)))
-    p.tier = tier;
   if (sp.get("uw") === "1") p.uw = "1";
   const s = sp.get("s");
-  if (s && ["newest", "curated", "views", "longest", "shuffle"].includes(s)) p.s = s;
+  if (s && ["best", "newest", "curated", "views", "longest", "shuffle"].includes(s)) p.s = s;
   const q = sp.get("q");
   if (q) p.q = q;
   return p;
@@ -116,15 +116,18 @@ export function TubeApp() {
   const [q, setQ] = useState("");
   // Heavy filtering/sorting over 30k videos is deferred so typing stays snappy.
   const dq = useDeferredValue(q);
-  // Default landing is the curated core (S & A tiers) — 264 of 333 channels
-  // are tier R, so "everything" made the first screen a firehose wall. The
-  // bootstrap fetch ships exactly this shard (see layout.tsx); the full
-  // library swaps in lazily when a view needs it.
-  const [tier, setTier] = useState<TierFilter>("curated");
+  // One unified feed: every tier merged — original channels, R, the niche
+  // playlist (★) and S-tier all rank in a single list. The bootstrap fetch
+  // still ships the curated-core shard first for a fast first paint (see
+  // layout.tsx); the full library swaps in right behind it.
   const [chan, setChan] = useState<number | null>(null);
   // "What haven't I seen" — hides videos with recorded progress or history.
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
-  const [sort, setSort] = useState<SortMode>("newest");
+  // Default sort is the ranked "Best" feed (see ranking.ts): tier weight ×
+  // engagement-vs-channel-median × gentle recency, nudged by this browser's
+  // own watch data. Deterministic and identical for everyone with no
+  // history — "no algorithm" stays true; this one is just honest math.
+  const [sort, setSort] = useState<SortMode>("best");
   const [seed, setSeed] = useState(1);
   // Pakistani mode: hide Pakistani news & Islamic channels (Dunya News, the
   // Ghamidi circle, SAMAA/Geo reposts, ...) from feed and search.
@@ -177,6 +180,51 @@ export function TubeApp() {
     };
   }, []);
 
+  // ---- Live feed overlay -------------------------------------------------
+  // The yt-dlp dataset is a snapshot; /api/live returns the videos YouTube
+  // has published since it was cut (every channel feed + the ★ niche
+  // playlist, fetched server-side and edge-cached). New uploads land here
+  // hours after they go up — no re-harvest needed. The overlay is held in
+  // a ref and merged into whatever payload is current, so it survives
+  // re-fetches. Nothing is persisted: a reload simply asks YouTube again.
+  // The fetch waits for the full library so the merge — and the "N new"
+  // count — is exact against the complete id set, not the core shard.
+  const liveRef = useRef<Vid[]>([]);
+  const [liveCount, setLiveCount] = useState(0);
+  const liveFetchedRef = useRef(false);
+  const dataRef = useRef<TubeData | null>(null);
+  useEffect(() => {
+    dataRef.current = data;
+  });
+
+  /** Overlay the live rows onto a library payload, dropping ids it has. */
+  const applyLive = useCallback((d: TubeData): TubeData => {
+    const lv = liveRef.current;
+    if (!lv.length) return d;
+    const have = new Set(d.videos.map((v) => v.id));
+    const fresh = lv.filter((v) => !have.has(v.id));
+    return fresh.length ? { ...d, videos: [...d.videos, ...fresh] } : d;
+  }, []);
+
+  useEffect(() => {
+    if (!data || data.shard || liveFetchedRef.current) return;
+    liveFetchedRef.current = true;
+    fetch("/api/live", { signal: AbortSignal.timeout(45_000) })
+      .then((r) => (r.ok ? (r.json() as Promise<{ videos: Vid[] }>) : null))
+      .then((j) => {
+        if (!j?.videos?.length) return;
+        liveRef.current = j.videos;
+        const have = new Set(
+          (dataRef.current ?? data).videos.map((v) => v.id)
+        );
+        setLiveCount(j.videos.filter((v) => !have.has(v.id)).length);
+        setData((prev) => (prev ? applyLive(prev) : prev));
+      })
+      .catch(() => {
+        /* no live overlay this visit — the snapshot feed still works */
+      });
+  }, [data, applyLive]);
+
   // Library fetch. The inline bootstrap script in layout.tsx starts this
   // request while the HTML is still parsing; by the time we hydrate it's in
   // flight. Bumping reloadTick re-fetches (Retry button) — a fresh URL each
@@ -200,7 +248,7 @@ export function TubeApp() {
           if (!r.ok) throw new Error("bad response");
           d = (await r.json()) as TubeData;
         }
-        if (alive) setData(d);
+        if (alive) setData(applyLive(d));
       } catch {
         if (alive) setLoadError(true);
       }
@@ -208,14 +256,12 @@ export function TubeApp() {
     return () => {
       alive = false;
     };
-  }, [reloadTick]);
+  }, [reloadTick, applyLive]);
 
-  // The bootstrap payload is the curated-core shard (S & A videos only).
-  // Everything else — non-curated tier filters, a search across the whole
-  // library, an out-of-core deep link, bookmarks/history outside the core —
-  // needs the full ~31k-video library; fetch it once, lazily, and swap it
-  // in. The full payload carries no `shard` marker, so every check below
-  // becomes a no-op afterwards.
+  // The bootstrap payload is the curated-core shard (S & A videos only) —
+  // a fast first paint. The unified feed is everything, so the full
+  // ~31k-video library is fetched right after; once it lands it carries no
+  // `shard` marker and every check below becomes a no-op.
   const fetchFullRef = useRef(false);
   const fetchFull = useCallback(() => {
     if (fetchFullRef.current) return;
@@ -225,24 +271,16 @@ export function TubeApp() {
         if (!r.ok) throw new Error("bad response");
         return r.json() as Promise<TubeData>;
       })
-      .then((d) => setData(d))
+      .then((d) => setData(applyLive(d)))
       .catch(() => {
         /* keep the shard; a later trigger retries */
       })
       .finally(() => {
         fetchFullRef.current = false;
       });
-  }, []);
+  }, [applyLive]);
 
-  const needsFullLibrary = useMemo(
-    () =>
-      !!data?.shard &&
-      (tier === "all" ||
-        (tier !== "curated" && tier !== "S" && tier !== "A") ||
-        (chan !== null && !["S", "A"].includes(data?.channels[chan]?.tier ?? "")) ||
-        !!dq.trim()),
-    [data, tier, chan, dq]
-  );
+  const needsFullLibrary = useMemo(() => !!data?.shard, [data]);
 
   useEffect(() => {
     if (needsFullLibrary) fetchFull();
@@ -357,8 +395,7 @@ export function TubeApp() {
   const applyUrl = useCallback(
     (p: UrlParams, recordHist: boolean) => {
       suppressUrlRef.current = true;
-      setTier(p.tier ? (p.tier as TierFilter) : "curated");
-      setSort(p.s ? (p.s as SortMode) : "newest");
+      setSort(p.s ? (p.s as SortMode) : "best");
       setUnwatchedOnly(p.uw === "1");
       setQ(p.q ?? "");
       setView(
@@ -436,9 +473,8 @@ export function TubeApp() {
       const cid = channels[chan]?.cid;
       if (cid) sp.set("c", cid);
     }
-    if (tier !== "curated") sp.set("tier", tier);
     if (unwatchedOnly) sp.set("uw", "1");
-    if (sort !== "newest") sp.set("s", sort);
+    if (sort !== "best") sp.set("s", sort);
     if (dq.trim()) sp.set("q", dq.trim());
     const qs = sp.toString();
     const target = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
@@ -457,7 +493,7 @@ export function TubeApp() {
     }
     if (navChanged) history.pushState(null, "", target);
     else history.replaceState(null, "", target);
-  }, [mounted, view, current?.id, chan, tier, unwatchedOnly, sort, dq, channels]);
+  }, [mounted, view, current?.id, chan, unwatchedOnly, sort, dq, channels]);
 
   // Videos the user has already engaged with (progress or history) — powers
   // the Unwatched filter.
@@ -468,14 +504,31 @@ export function TubeApp() {
     return s;
   }, [progress, hist]);
 
+  // ---- Best-mode ranking signals -----------------------------------------
+  // id → channel key (up || String(c)): one O(n) pass per data load, so the
+  // personal-signal build below never walks the 31k library.
+  const channelKeyById = useMemo(
+    () => new Map(data ? data.videos.map((v) => [v.id, v.up || String(v.c)]) : []),
+    [data]
+  );
+  // Per-channel view medians: the engagement term's baseline. A 200K-view
+  // video is a hit for a niche channel and a flop for a firehose one.
+  const medians = useMemo(
+    () => channelMedianViews(data?.videos ?? []),
+    [data]
+  );
+  // Affinity + watched demotion, distilled from localStorage only. Rebuilt
+  // whenever hist/progress/saved change (bounded by store.ts caps — 300
+  // hist / 3000 progress / 1000 saves, never the full library).
+  const personal = useMemo(
+    () => buildPersonal(hist, progress, saved, channelKeyById),
+    [hist, progress, saved, channelKeyById]
+  );
+
   const filtered = useMemo(() => {
     if (!data) return [];
     const ql = dq.trim().toLowerCase();
     let out = data.videos.filter((v) => {
-      if (tier !== "all") {
-        const t = (data.channels[v.c]?.tier as Tier | undefined) ?? "R";
-        if (tier === "curated" ? t !== "S" && t !== "A" : t !== tier) return false;
-      }
       if (chan !== null && v.c !== chan) return false;
       if (pkMode && (data.channels[v.c]?.pk || v.pk)) return false;
       if (unwatchedOnly && watchedIds.has(v.id)) return false;
@@ -490,7 +543,19 @@ export function TubeApp() {
     // channel copy in the mixed feed (the ★ filter still shows the full playlist).
     const seen = new Set<string>();
     out = out.filter((v) => !seen.has(v.id) && seen.add(v.id));
-    if (sort === "newest") {
+    if (sort === "best") {
+      // Ranked feed: tier weight × engagement-vs-channel-median × gentle
+      // recency, nudged by this browser's watch data (see ranking.ts), then
+      // the same channel round-robin as Newest so firehoses still can't
+      // cluster at the top. Deterministic: same data + signals = same order.
+      const now = Date.now() / 1000;
+      const score = new Map<string, number>();
+      for (const v of out) {
+        score.set(v.id, bestScore(v, data.channels, medians, personal, now));
+      }
+      const byScore = (a: Vid, b: Vid) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0);
+      out = interleaveChannels([...out].sort(byScore), byScore);
+    } else if (sort === "newest") {
       // Healthy feed: newest-first inside each channel, then round-robin
       // across channels so firehose channels (news, music dumps) can't
       // cluster at the top. Single-channel filters degenerate to identity.
@@ -501,7 +566,7 @@ export function TubeApp() {
     else if (sort === "longest") out = [...out].sort((a, b) => b.d - a.d);
     else if (sort === "shuffle") out = shuffleSeeded(out, seed);
     return out;
-  }, [data, dq, tier, chan, sort, seed, pkMode, unwatchedOnly, watchedIds]);
+  }, [data, dq, chan, sort, seed, pkMode, unwatchedOnly, watchedIds, medians, personal]);
 
   const applyFilter = useCallback(() => {
     // Typing in search or changing filters should return to the grid
@@ -597,20 +662,20 @@ export function TubeApp() {
       const c = channels[chan];
       return c ? `from ${c.n} (${c.tier} tier)` : "";
     }
-    if (tier === "curated") return "across S & A channels — the curated core, zero algorithm";
-    if (tier === "all") return "across the whole line-up, zero algorithm";
-    return `${TIER_LABELS[tier]} — ${tier}-tier channels`;
-  }, [chan, tier, channels]);
+    return "across the whole line-up — one feed, every tier merged";
+  }, [chan, channels]);
   const sortText =
-    sort === "shuffle"
-      ? " · freshly shuffled"
-      : sort === "views"
-        ? " · most viewed first"
-        : sort === "longest"
-          ? " · longest first"
-          : sort === "curated"
-            ? " · in channel order"
-            : "";
+    sort === "best"
+      ? " · ranked: tier quality × engagement × freshness, nudged by what you watch"
+      : sort === "shuffle"
+        ? " · freshly shuffled"
+        : sort === "views"
+          ? " · most viewed first"
+          : sort === "longest"
+            ? " · longest first"
+            : sort === "curated"
+              ? " · in channel order"
+              : "";
 
   const goHome = useCallback(() => {
     setView("home");
@@ -732,7 +797,6 @@ export function TubeApp() {
     <div className="flex h-full flex-col">
       <div className="p-3">
         {navItem(<Home className="h-4 w-4" />, "Home", view === "home", () => {
-          setTier("curated");
           setChan(null);
           applyFilter();
           goHome();
@@ -838,43 +902,6 @@ export function TubeApp() {
         ? "border-transparent bg-foreground text-background"
         : "bg-secondary text-secondary-foreground hover:bg-accent"
     }`;
-
-  const chip = (t: "all" | "curated" | Tier) => {
-    const active = tier === t;
-    return (
-      <button
-        key={t}
-        onClick={() => {
-          setTier(t);
-          applyFilter();
-        }}
-        className={chipCls(active)}
-        aria-pressed={active}
-        title={t === "curated" ? "Only the S & A channels" : undefined}
-      >
-        {t === "curated" ? (
-          <>
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: TIER_COLORS.S }}
-            />
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: TIER_COLORS.A }}
-            />
-          </>
-        ) : (
-          t !== "all" && (
-            <span
-              className="inline-block h-2 w-2 rounded-full"
-              style={{ backgroundColor: TIER_COLORS[t] }}
-            />
-          )
-        )}
-        {t === "all" ? "All" : t === "curated" ? "Curated" : t}
-      </button>
-    );
-  };
 
   const uwChip = () => (
     <button
@@ -1234,9 +1261,6 @@ export function TubeApp() {
                   the sort control off the viewport. */}
               <div className="sticky top-14 z-40 border-b bg-background/95 backdrop-blur">
                 <div className="flex flex-wrap items-center gap-2 px-4 py-2">
-                  {chip("all")}
-                  {chip("curated")}
-                  {TIERS.map((t) => chip(t))}
                   {uwChip()}
                   {chan !== null && (
                     <Badge
@@ -1262,6 +1286,7 @@ export function TubeApp() {
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
+                        <SelectItem value="best">Best</SelectItem>
                         <SelectItem value="newest">Newest first</SelectItem>
                         <SelectItem value="curated">By channel order</SelectItem>
                         <SelectItem value="views">Most viewed</SelectItem>
@@ -1285,6 +1310,15 @@ export function TubeApp() {
                       <span key="scope">{scopeText}</span>,
                     ]}
                     {sortText}
+                    {liveCount > 0 && (
+                      <>
+                        {" · "}
+                        <span className="font-medium text-foreground">
+                          {liveCount} new
+                        </span>{" "}
+                        from YouTube
+                      </>
+                    )}
                     {pkMode && " · 🇵🇰 Pakistani mode: Pakistani channels hidden"}
                     {q.trim() && <> · results for “{q.trim()}”</>}
                   </>
@@ -1430,8 +1464,8 @@ export function TubeApp() {
       <footer className="mt-auto border-t">
         <div className="flex flex-col gap-1 px-4 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <span>
-            ChadTube — a personal, algorithm-free video site. Videos play via
-            YouTube embeds.
+            ChadTube — a hand-curated video site with one transparent ranking
+            and a live feed of new uploads. Videos play via YouTube embeds.
           </span>
           <span>
             Inspired by Karpathy’s TristanTube · curated from Tristan Hume’s
