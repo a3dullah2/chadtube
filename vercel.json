@@ -2,7 +2,7 @@
   "crons": [
     {
       "path": "/api/live",
-      "schedule": "0 * * * *"
+      "schedule": "17 9 * * *"
     }
   ]
 }

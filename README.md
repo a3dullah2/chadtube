@@ -36,7 +36,7 @@ The yt-dlp dataset is a snapshot; the live layer keeps the feed current without 
 - `GET /api/live` sweeps YouTube's unauthenticated RSS feed for every channel (`channel_id=…`) plus the ★ niche playlist (`playlist_id=…`) — 333 feeds, ~1 s at concurrency 30 — and returns only entries published after the snapshot's newest upload (minus a 7-day overlap window), mapped onto their channel index.
 - Each row carries id, title, publish time and view count. RSS has no duration, so live rows show no duration badge and sort last under "Longest" until the next harvest bakes them in. Live rows inherit their channel's tier, so they rank, filter and search exactly like harvested rows.
 - The client fetches the overlay once the full library lands, dedupes by id and merges it into the feed; the meta line shows how many rows came in live ("716 new from YouTube").
-- Caching is layered: an in-module 15-minute result cache under a CDN `s-maxage=900` + `stale-while-revalidate`, plus an hourly Vercel cron (`vercel.json`) so the overlay is warm even between visitors. An outage answers `502` + `no-store` so nothing caches an empty result.
+- Caching is layered: an in-module 15-minute result cache under a CDN `s-maxage=900` + `stale-while-revalidate`, plus a daily Vercel cron (`vercel.json`, once a day — the Hobby-plan limit) so the overlay is pre-warmed; on-traffic SWR keeps it fresh in between. An outage answers `502` + `no-store` so nothing caches an empty result.
 - Live rows are ephemeral by design — they are not persisted anywhere, and a row leaves the overlay once the next yt-dlp harvest includes it in the snapshot (with duration and full metadata).
 
 ## Data pipeline

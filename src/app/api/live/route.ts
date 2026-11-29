@@ -10,9 +10,10 @@ import { getLiveFeed } from "@/lib/live";
  *
  * Caching mirrors /api/videos's pattern: s-maxage keeps the sweep result
  * at the CDN edge for 15 minutes, stale-while-revalidate serves the
- * previous result instantly while the next sweep runs, and the hourly
- * Vercel cron (vercel.json) pings this endpoint so visitors never wait on
- * a cold sweep. An outage (no feeds reachable) answers 502 + no-store so
+ * previous result instantly while the next sweep runs, and the daily
+ * Vercel cron (vercel.json, Hobby's one-trigger-per-day limit) pings this
+ * endpoint so the first visitor of the day never waits on a cold sweep. An
+ * outage (no feeds reachable) answers 502 + no-store so
  * neither the edge nor the client caches an empty overlay.
  */
 export const dynamic = "force-dynamic";

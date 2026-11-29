@@ -19,7 +19,7 @@ import { getChannelRefs, getLibraryMaxTs } from "./library";
  *
  * Caching is two-layered: an in-module result cache (15 min TTL, shared by
  * every invocation of the same server instance) under a CDN cache with
- * stale-while-revalidate (see the route), and an hourly Vercel cron hits
+ * stale-while-revalidate (see the route), and a daily Vercel cron hits
  * the endpoint so the overlay stays warm even between visitors.
  */
 
