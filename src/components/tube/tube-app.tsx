@@ -71,7 +71,6 @@ import {
 } from "./utils";
 
 const TIERS: Tier[] = ["S", "A", "B", "C", "D", "R", "★"];
-const PAGE = 40;
 
 type View = "home" | "watch" | "history" | "saved";
 
@@ -132,7 +131,13 @@ export function TubeApp() {
   const [pkMode, setPkMode] = useState(false);
   // Theater mode: edge-to-edge player on the watch page (YouTube-style).
   const [theater, setTheater] = useState(false);
-  const [visible, setVisible] = useState(PAGE);
+  // Grid windowing state: measured grid metrics (column count, per-row
+  // height, grid top in document coordinates) + the scroll viewport.
+  // Defaults are SSR-safe; the windowed grid only mounts after the library
+  // loads (see the virtualization blocks below).
+  const gridRef = useRef<HTMLDivElement | null>(null);
+  const [gridMetrics, setGridMetrics] = useState({ cols: 1, rowH: 260, top: 0 });
+  const [scrollState, setScrollState] = useState({ y: 0, vh: 800, vw: 1280 });
   const [drawer, setDrawer] = useState(false);
   const [hist, setHist] = useState<HistEntry[]>([]);
   // Saved (bookmarks) + watch progress — localStorage-backed via store.ts.
@@ -499,7 +504,6 @@ export function TubeApp() {
   }, [data, dq, tier, chan, sort, seed, pkMode, unwatchedOnly, watchedIds]);
 
   const applyFilter = useCallback(() => {
-    setVisible(PAGE);
     // Typing in search or changing filters should return to the grid
     setView("home");
   }, []);
@@ -544,30 +548,47 @@ export function TubeApp() {
   const reshuffle = useCallback(() => {
     setSort("shuffle");
     setSeed(Math.floor(Math.random() * 1e9));
-    setVisible(PAGE);
     toast({
       title: "Shuffled",
       description: `${filtered.length.toLocaleString()} videos in a brand-new order`,
     });
   }, [filtered.length, toast]);
 
-  // Infinite scroll: reveal more when the sentinel approaches the viewport.
-  const loadMoreRef = useRef<HTMLDivElement | null>(null);
-  const canLoadMore = !!data && visible < filtered.length;
+  // ---- Grid virtualization: scroll tracking ------------------------------
+  // The grid renders a sliding window of rows (windowing) instead of
+  // appending every card the user scrolls past — the old infinite scroll
+  // ended a long "All" binge with ~31k live DOM nodes and a grinding page.
+  // Every row has the same fixed height (aspect-video thumb + clamped
+  // text), so two spacer divs stand in for the rows outside the window and
+  // the document height — and with it the scroll position — stays stable
+  // while the DOM stays at a few dozen cards.
+  const syncScroll = useCallback(() => {
+    const y = window.scrollY;
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    setScrollState((s) => (s.y === y && s.vh === vh && s.vw === vw ? s : { y, vh, vw }));
+  }, []);
+
+  // rAF-throttled scroll/resize tracking while the grid is on screen.
   useEffect(() => {
-    const el = loadMoreRef.current;
-    if (!el || !canLoadMore || view !== "home") return;
-    const io = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((e) => e.isIntersecting)) {
-          setVisible((n) => Math.min(n + PAGE * 4, filtered.length));
-        }
-      },
-      { rootMargin: "900px 0px" }
-    );
-    io.observe(el);
-    return () => io.disconnect();
-  }, [canLoadMore, view, filtered.length]);
+    if (view !== "home") return;
+    syncScroll();
+    let raf = 0;
+    const onScroll = () => {
+      if (raf) return;
+      raf = requestAnimationFrame(() => {
+        raf = 0;
+        syncScroll();
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("resize", onScroll);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("resize", onScroll);
+      if (raf) cancelAnimationFrame(raf);
+    };
+  }, [view, syncScroll]);
 
   // Reactive subtitle: says what's actually on screen, not the same static
   // line for every filter/sort combination.
@@ -656,6 +677,39 @@ export function TubeApp() {
         .filter((v): v is Vid => !!v),
     [progress, byId]
   );
+
+  // ---- Grid virtualization: measurement ----------------------------------
+  // The windowed grid is mounted. Re-measure whenever anything above it can
+  // shift: a data swap, changed filter results, hydration (the
+  // Continue-watching strip appears), a viewport resize. Cheap on purpose —
+  // a couple of getBoundingClientRect calls, guarded so no change means no
+  // state update and no render loop.
+  const gridShown = view === "home" && !!data && !loadError && filtered.length > 0;
+  useEffect(() => {
+    if (!gridShown) return;
+    syncScroll();
+    const g = gridRef.current;
+    if (!g) return;
+    const cs = getComputedStyle(g);
+    // Column count mirrors the Tailwind breakpoints on the grid element.
+    const cols =
+      window.innerWidth < 640 ? 1 : window.innerWidth < 1024 ? 2 : window.innerWidth < 1536 ? 3 : 4;
+    const first = g.firstElementChild as HTMLElement | null;
+    const cardH = first ? first.getBoundingClientRect().height : 0;
+    const gap = parseFloat(cs.rowGap) || 16;
+    const rowH = cardH > 50 ? cardH + gap : null;
+    const top =
+      g.getBoundingClientRect().top + window.scrollY + (parseFloat(cs.paddingTop) || 0);
+    setGridMetrics((m) => {
+      const next = { cols, rowH: rowH ?? m.rowH, top };
+      return m.cols === next.cols &&
+        m.rowH === next.rowH &&
+        Math.abs(m.top - next.top) < 0.5
+        ? m
+        : next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gridShown, data, filtered, scrollState.vw, mounted, resumeList.length, syncScroll]);
 
   const navItem = (
     icon: React.ReactNode,
@@ -841,6 +895,25 @@ export function TubeApp() {
   // own one — the watch page's h1 is the video title, history/saved have
   // theirs. Keeps one h1 per page everywhere.
   const LogoTag = (view === "home" ? "h1" : "div") as "h1" | "div";
+
+  // Visible window over the filtered list — pure math from measured state.
+  // An overscan of 3 rows on each side keeps fast scrolling gap-free.
+  const totalRows = Math.max(1, Math.ceil(filtered.length / gridMetrics.cols));
+  const firstRow = Math.min(
+    totalRows - 1,
+    Math.max(0, Math.floor((scrollState.y - gridMetrics.top) / gridMetrics.rowH) - 3)
+  );
+  const lastRow = Math.min(
+    totalRows,
+    Math.max(
+      firstRow + 1,
+      Math.ceil((scrollState.y + scrollState.vh - gridMetrics.top) / gridMetrics.rowH) + 3
+    )
+  );
+  const winStart = firstRow * gridMetrics.cols;
+  const winEnd = Math.min(filtered.length, lastRow * gridMetrics.cols);
+  const padTop = firstRow * gridMetrics.rowH;
+  const padBottom = (totalRows - lastRow) * gridMetrics.rowH;
 
   return (
     <div className="flex min-h-screen flex-col">
@@ -1262,8 +1335,15 @@ export function TubeApp() {
                 )
               ) : (
                 <>
-                  <div className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4">
-                    {filtered.slice(0, visible).map((v) => {
+                  {/* Spacers stand in for the rows outside the rendered
+                      window — document height stays exact, so scroll position
+                      and the scrollbar never jump while the window slides. */}
+                  <div style={{ height: padTop }} aria-hidden="true" />
+                  <div
+                    ref={gridRef}
+                    className="grid grid-cols-1 gap-4 p-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-4"
+                  >
+                    {filtered.slice(winStart, winEnd).map((v) => {
                       const ch: Chan | undefined = channels[v.c];
                       const pr = progressRatio(progress[v.id]);
                       const isSaved = saved.some((b) => b.id === v.id);
@@ -1338,9 +1418,7 @@ export function TubeApp() {
                       );
                     })}
                   </div>
-                  {visible < filtered.length && (
-                    <div ref={loadMoreRef} className="h-8" aria-hidden="true" />
-                  )}
+                  <div style={{ height: padBottom }} aria-hidden="true" />
                 </>
               )}
             </>
