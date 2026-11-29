@@ -1,0 +1,179 @@
+import type { BookmarkEntry, Chan, HistEntry, ProgressEntry, Tier, Vid } from "./types";
+
+/**
+ * The "Best" sort — a transparent, deterministic ranking that upgrades the
+ * old newest-first default without turning the site into a black box.
+ *
+ *   score = (0.45 · tier + 0.35 · engagement + 0.20 · recency)
+ *           × channel affinity × watched demotion
+ *
+ * Every term is explainable:
+ *
+ *  - tier: the hand-curated channel grade (S masterpieces score 1.0, R
+ *    leftovers 0.2). The editorial backbone stays in charge — this is still
+ *    a curated library, not a prediction machine.
+ *  - engagement: view count relative to the channel's own median. A 200K-view
+ *    video is a hit on a niche channel and a flop on a firehose one, so the
+ *    baseline is per-channel rather than global (which would just surface
+ *    the biggest channels' everything). Log-scaled: 8× the channel median
+ *    ≈ 0.8, one-eighth ≈ 0.2, channel-typical ≈ 0.5.
+ *  - recency: a gentle curve with a high floor. A "best of" catalog spans
+ *    2006 → now and its ten-year-old gems must not be buried, so age only
+ *    gently decays the score (10 years old ≈ 0.5, 20 ≈ 0.43, brand new = 1).
+ *  - channel affinity (the one personal term): channels this browser has
+ *    watched, finished or bookmarked float up — capped at ×1.35 so a binge
+ *    can never flatten the curation. Built purely from localStorage history,
+ *    progress and saves; nothing leaves the browser.
+ *  - watched demotion: videos you already engaged with sink (×0.35) instead
+ *    of disappearing — the hard "hide them" job stays with the Unwatched
+ *    filter, the soft "show me new things" job lives here.
+ *
+ * After scoring, the feed runs through the same channel round-robin as
+ * Newest (see interleaveChannels), so firehose channels still can't cluster
+ * at the top. All functions are pure and deterministic: same data + same
+ * signals = same order, no dice.
+ */
+
+/** Hand-tier weight. ★ is the raw playlist pseudo-channel, same as R. */
+export const TIER_SCORE: Record<Tier, number> = {
+  S: 1.0,
+  A: 0.8,
+  B: 0.65,
+  C: 0.5,
+  D: 0.35,
+  R: 0.2,
+  "★": 0.2,
+};
+
+/** Videos this browser already engaged with sink but stay visible. */
+export const WATCHED_DEMOTE = 0.35;
+
+/** Affinity cap: watching 10+ videos of a channel lifts it by at most 35%. */
+const AFFINITY_MAX = 0.35;
+/** Each watch-ish event is worth this much raw affinity (saves count double). */
+const AFFINITY_PER_EVENT = 0.08;
+
+/** Personal signals distilled from localStorage. All maps are small: history
+    is capped at 300, progress at 3000, saves at 1000 (see store.ts). */
+export interface PersonalSignals {
+  /** Channel key (up || String(c)) → multiplier ≥ 1. */
+  affinity: Map<string, number>;
+  /** Video ids with recorded progress or a history entry. */
+  watched: Set<string>;
+}
+
+/** The channel key a video ranks under: playlist rows group by real uploader. */
+export function channelKeyOf(v: Pick<Vid, "up" | "c">): string {
+  return v.up || String(v.c);
+}
+
+/**
+ * Median view count per channel index — the engagement baseline. One O(n)
+ * pass over the library, re-run only when the data (or shard swap) changes.
+ */
+export function channelMedianViews(videos: Vid[]): Map<number, number> {
+  const buckets = new Map<number, number[]>();
+  for (const v of videos) {
+    if (!v.v || v.v <= 0) continue;
+    const b = buckets.get(v.c);
+    if (b) b.push(v.v);
+    else buckets.set(v.c, [v.v]);
+  }
+  const out = new Map<number, number>();
+  for (const [c, arr] of buckets) {
+    arr.sort((a, b) => a - b);
+    const mid = arr.length >> 1;
+    out.set(c, arr.length % 2 ? arr[mid] : (arr[mid - 1] + arr[mid]) / 2);
+  }
+  return out;
+}
+
+/**
+ * Upload-age term with a high floor, in 0..1. Unknown age (1.3% of rows)
+ * scores mildly below average instead of vanishing.
+ */
+export function recencyScore(ts: number | undefined, now: number): number {
+  if (!ts || ts <= 0) return 0.45;
+  const years = Math.max(0, (now - ts) / 31_557_600);
+  return 0.35 + 0.65 / (1 + years / 3);
+}
+
+/**
+ * Engagement term in 0..1 against the channel's own median views.
+ * 0.2 (flop) … 0.5 (channel-typical) … 1.0 (8×+ median). No view data at
+ * all lands slightly below average so it can't game the top of the feed.
+ */
+export function engagementScore(views: number | undefined, median: number | undefined): number {
+  if (!views || views <= 0) return 0.35;
+  const med = median && median > 0 ? median : 1000;
+  const rel = Math.log2(views + 1) - Math.log2(med + 1);
+  const clamped = Math.min(3, Math.max(-2, rel));
+  return (clamped + 2) / 5;
+}
+
+/**
+ * Distill hist + progress + saves into the two personal terms. `keyById`
+ * maps video id → channel key (built once per data load upstream). Pure:
+ * same inputs, same maps — the feed stays reproducible.
+ */
+export function buildPersonal(
+  hist: HistEntry[],
+  progress: Record<string, ProgressEntry>,
+  saved: BookmarkEntry[],
+  keyById: Map<string, string>
+): PersonalSignals {
+  const watched = new Set<string>();
+  for (const [id, e] of Object.entries(progress)) if (e && e.pos > 0) watched.add(id);
+  for (const h of hist) watched.add(h.id);
+
+  // Per-channel event counts + mean completion of recorded progress.
+  const events = new Map<string, number>();
+  const completion = new Map<string, number[]>(); // key → [acc, n]
+  const bump = (id: string, weight: number) => {
+    const key = keyById.get(id);
+    if (!key) return;
+    events.set(key, (events.get(key) ?? 0) + weight);
+  };
+  for (const h of hist) bump(h.id, 1);
+  for (const b of saved) bump(b.id, 2);
+  for (const [id, e] of Object.entries(progress)) {
+    const key = keyById.get(id);
+    if (!key || !e) continue;
+    bump(id, 1);
+    if (e.dur > 0) {
+      const acc = completion.get(key) ?? [0, 0];
+      acc[0] += Math.min(1, Math.max(0, e.pos / e.dur));
+      acc[1] += 1;
+      completion.set(key, acc);
+    }
+  }
+
+  const affinity = new Map<string, number>();
+  for (const [key, n] of events) {
+    const comp = completion.get(key);
+    const meanComp = comp && comp[1] > 0 ? comp[0] / comp[1] : 0.5;
+    const lift = Math.min(AFFINITY_MAX, n * AFFINITY_PER_EVENT) * (0.5 + 0.5 * meanComp);
+    affinity.set(key, 1 + lift);
+  }
+  return { affinity, watched };
+}
+
+/**
+ * The blended Best score for one video. Deterministic; `now` is passed in
+ * so callers can share one timestamp across the whole pass.
+ */
+export function bestScore(
+  v: Vid,
+  channels: Chan[],
+  medians: Map<number, number>,
+  personal: PersonalSignals,
+  now: number
+): number {
+  const tier = TIER_SCORE[(channels[v.c]?.tier as Tier | undefined) ?? "R"] ?? 0.2;
+  const eng = engagementScore(v.v, medians.get(v.c));
+  const rec = recencyScore(v.ts, now);
+  const base = 0.45 * tier + 0.35 * eng + 0.2 * rec;
+  const boost = personal.affinity.get(channelKeyOf(v)) ?? 1;
+  const demote = personal.watched.has(v.id) ? WATCHED_DEMOTE : 1;
+  return base * boost * demote;
+}
