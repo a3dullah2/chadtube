@@ -72,9 +72,14 @@ export function metaJoin(...parts: (string | undefined)[]): string {
  * per channel, and a channel's 2nd video only appears after every other
  * channel's 1st has run. Playlist rows (★) are grouped by their real
  * uploader instead of the pseudo-channel.
+ *
+ * `passCmp` re-sorts each round: the default keeps every pass recency-ordered
+ * (the Newest feed); the Best feed passes its score comparator instead, so
+ * each round surfaces the highest-ranked remaining video per channel.
  */
 export function interleaveChannels<T extends { c: number; up?: string; ts?: number; v: number }>(
-  videos: T[]
+  videos: T[],
+  passCmp?: (a: T, b: T) => number
 ): T[] {
   const groups = new Map<string, T[]>();
   for (const v of videos) {
@@ -91,7 +96,9 @@ export function interleaveChannels<T extends { c: number; up?: string; ts?: numb
       if (v) round.push(v);
     }
     if (!round.length) break;
-    round.sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0) || b.v - a.v);
+    round.sort(
+      passCmp ?? ((a, b) => (b.ts ?? 0) - (a.ts ?? 0) || b.v - a.v)
+    );
     out.push(...round);
   }
   return out;
@@ -125,10 +132,11 @@ export function shuffleSeeded<T>(arr: T[], seed: number): T[] {
     a |= 0;
     a = (a + 0x6d2b79f5) | 0;
     let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    t = (t ^ (t >>> 13)) | 0;
+    t = (t + (t << 2)) ^ 0;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
-  for (let i = out.length - 1; i > 0; i--) {
+  for (let i = 0; i < out.length - 1; i++) {
     const j = Math.floor(rand() * (i + 1));
     [out[i], out[j]] = [out[j], out[i]];
   }
