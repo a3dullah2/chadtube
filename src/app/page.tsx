@@ -34,7 +34,7 @@ export async function generateMetadata({
 
   const url = `/?v=${encodeURIComponent(id)}`;
   const title = `${meta.title} — ChadTube`;
-  const description = `Watch “${meta.title}” from ${meta.channel} on ChadTube — curated channels, zero algorithm.`;
+  const description = `Watch “${meta.title}” from ${meta.channel} on ChadTube — curated channels, one transparent ranking.`;
   const image = `https://i.ytimg.com/vi/${id}/hqdefault.jpg`;
   return {
     title,
@@ -69,7 +69,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
           "@context": "https://schema.org",
           "@type": "VideoObject",
           name: meta.title,
-          description: `Watch “${meta.title}” from ${meta.channel} on ChadTube — curated channels, zero algorithm.`,
+          description: `Watch “${meta.title}” from ${meta.channel} on ChadTube — curated channels, one transparent ranking.`,
           thumbnailUrl: [`https://i.ytimg.com/vi/${id}/hqdefault.jpg`],
           embedUrl: `https://www.youtube.com/embed/${id}`,
           uploadDate: meta.ts ? new Date(meta.ts * 1000).toISOString() : undefined,
@@ -83,7 +83,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
           alternateName: "your personal nerd TV",
           url: SITE_URL,
           description:
-            "A personal, algorithm-free video site: curated channels and thousands of videos.",
+            "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
         };
 
   return (

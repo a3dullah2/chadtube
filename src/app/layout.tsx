@@ -20,7 +20,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: "ChadTube — your personal nerd TV",
   description:
-    "A personal, algorithm-free video site: curated channels and thousands of videos.",
+    "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
   keywords: ["ChadTube", "curated", "YouTube", "nerd TV"],
   alternates: { canonical: "/" },
   openGraph: {
@@ -29,7 +29,7 @@ export const metadata: Metadata = {
     url: "/",
     title: "ChadTube — your personal nerd TV",
     description:
-      "333 curated channels, 30k+ videos, zero algorithm. Bookmarks, watch progress, and a Continue watching rail.",
+      "333 curated channels, 30k+ videos in one ranked feed, live new uploads from YouTube. Bookmarks, watch progress, and a Continue watching rail.",
     // 1200x630 banner rendered by src/app/api/og/route.tsx — per-video pages
     // override it with the video's real thumbnail in page.tsx.
     images: [{ url: "/api/og", width: 1200, height: 630, alt: "ChadTube — your personal nerd TV" }],
@@ -38,7 +38,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "ChadTube — your personal nerd TV",
     description:
-      "A personal, algorithm-free video site: curated channels and thousands of videos.",
+      "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
   },
 };
 
@@ -57,9 +57,9 @@ export default function RootLayout({
           React hydrates. TubeApp awaits this promise instead of launching a
           fresh request, so the payload downloads in parallel with the
           JS chunks instead of after them. This is the curated-core shard
-          (S & A videos only — the landing page's default filter), a fraction
-          of the full payload; the full library swaps in lazily only when a
-          non-curated view actually needs it. ?v=3 keys the CDN entry.
+          (S & A videos only) — a fast first paint; the unified feed is
+          everything, so the full library swaps in right behind it.
+          ?v=3 keys the CDN entry.
         */}
         <script
           dangerouslySetInnerHTML={{

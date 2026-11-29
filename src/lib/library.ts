@@ -61,6 +61,9 @@ type Shard = "full" | "core";
 interface CacheEntry {
   mtimeMs: number;
   data: CleanData;
+  /** Newest upload timestamp in the library (unix seconds) — the live
+      feed's reference point for "anything newer is not in the snapshot". */
+  maxTs: number;
   payloads: Partial<Record<Shard, ApiPayload>>;
 }
 
@@ -107,8 +110,45 @@ async function entry(): Promise<CacheEntry> {
     meta,
   };
 
-  cache = { mtimeMs: m.mtimeMs, data, payloads: {} };
+  let maxTs = 0;
+  for (const v of videos) {
+    const ts = v.ts;
+    if (typeof ts === "number" && ts > maxTs) maxTs = ts;
+  }
+
+  cache = { mtimeMs: m.mtimeMs, data, maxTs, payloads: {} };
   return cache;
+}
+
+/** Minimal channel facts the live feed needs to address YouTube's RSS. */
+export interface ChannelRef {
+  n: string;
+  tier: string;
+  /** YouTube channel id (UC…) or playlist id (PL…, the ★ pseudo-channel). */
+  cid: string;
+  pk?: number;
+}
+
+/** All library channels with their ids — the live sweep's work list. */
+export async function getChannelRefs(): Promise<ChannelRef[]> {
+  const e = await entry();
+  const out: ChannelRef[] = [];
+  for (const c of e.data.channels) {
+    const cid = typeof c.cid === "string" ? c.cid : "";
+    if (!cid) continue;
+    out.push({
+      n: typeof c.n === "string" ? c.n : "",
+      tier: typeof c.tier === "string" ? c.tier : "R",
+      cid,
+      pk: c.pk === 1 ? 1 : undefined,
+    });
+  }
+  return out;
+}
+
+/** Newest upload timestamp across the library (unix seconds). */
+export async function getLibraryMaxTs(): Promise<number> {
+  return (await entry()).maxTs;
 }
 
 /** A video belongs to the curated core when its channel is tier S or A. */
