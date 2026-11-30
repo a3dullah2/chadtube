@@ -73,12 +73,13 @@ export default function RootLayout({
           JS chunks instead of after them. This is the curated-core shard
           (S & A videos only) — a fast first paint; the unified feed is
           everything, so the full library swaps in right behind it.
-          ?v=4 keys the CDN entry (v4 = Shorts filtered out of the payload).
+          ?v=5 keys the CDN entry (v5 = Shorts filtered + the curated
+          S-tier additions; bump when the payload shape changes).
         */}
         <script
           dangerouslySetInnerHTML={{
             __html:
-              "window.__chadtubeData=fetch('/api/videos?v=4&shard=core').then(function(r){if(!r.ok)throw new Error('bad response');return r.json()});",
+              "window.__chadtubeData=fetch('/api/videos?v=5&shard=core').then(function(r){if(!r.ok)throw new Error('bad response');return r.json()});",
           }}
         />
         <Providers>{children}</Providers>
