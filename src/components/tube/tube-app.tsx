@@ -5,6 +5,7 @@ import {
   Bookmark,
   BookmarkCheck,
   Clock,
+  Dices,
   EyeOff,
   History,
   Moon,
@@ -44,9 +45,11 @@ import type {
   Vid,
 } from "./types";
 import {
-  bestScore,
   buildPersonal,
   channelMedianViews,
+  newFeedSeed,
+  rCorpusTokens,
+  shuffleFeed,
   similarTo,
 } from "./ranking";
 import {
@@ -55,7 +58,6 @@ import {
   fmtDur,
   fmtTimeAgo,
   fmtViews,
-  interleaveChannels,
   metaJoin,
   TIER_COLORS,
   thumbUrl,
@@ -105,13 +107,22 @@ export function TubeApp() {
   const [chan, setChan] = useState<number | null>(null);
   // "What haven't I seen" — hides videos with recorded progress or history.
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
-  // The feed has exactly one order: the ranked feed from ranking.ts (tier
-  // weight × engagement-vs-channel-median × gentle recency, nudged by this
-  // browser's own watch data). No sort options — this ranking IS the feed:
-  // deterministic and identical for everyone with no history.
+  // The feed has exactly one order: a fresh weighted shuffle of the whole
+  // line-up (ranking.ts) that leans R-tier and the ★ niche playlist, boosts
+  // videos whose titles echo that niche, and still sprinkles S/A. No sort
+  // options — the dice button deals a new order on demand, and every page
+  // load deals its own (see feedSeed below).
   // Pakistani mode: hide Pakistani news & Islamic channels (Dunya News, the
   // Ghamidi circle, SAMAA/Geo reposts, ...) from feed and search.
   const [pkMode, setPkMode] = useState(false);
+  // The feed is a deal, not a ranking: a fresh seed on every page load makes
+  // every refresh a different shuffle of the same weighted mix. The dice
+  // button deals again without a reload. Never stored in the URL — the
+  // shuffle is an action, not a setting.
+  const [feedSeed, setFeedSeed] = useState(() => newFeedSeed());
+  const reshuffle = useCallback(() => {
+    setFeedSeed(newFeedSeed());
+  }, []);
   // Theater mode: edge-to-edge player on the watch page (YouTube-style).
   const [theater, setTheater] = useState(false);
   // Grid windowing state: measured grid metrics (column count, per-row
@@ -501,6 +512,13 @@ export function TubeApp() {
     () => buildPersonal(hist, progress, saved, channelKeyById),
     [hist, progress, saved, channelKeyById]
   );
+  // The niche vocabulary (R + ★ title tokens): what "videos like the R ones"
+  // means for the shuffle. Depends only on the library, not the seed, so it
+  // is built once per data load and shared by every deal.
+  const niche = useMemo(
+    () => (data ? rCorpusTokens(data.videos, data.channels) : new Set<string>()),
+    [data]
+  );
 
   const filtered = useMemo(() => {
     if (!data) return [];
@@ -520,19 +538,20 @@ export function TubeApp() {
     // channel copy in the mixed feed (the ★ filter still shows the full playlist).
     const seen = new Set<string>();
     out = out.filter((v) => !seen.has(v.id) && seen.add(v.id));
-    // The one feed order: the ranked feed (see ranking.ts) — tier weight ×
-    // engagement-vs-channel-median × gentle recency, nudged by this
-    // browser's watch data, then the channel round-robin so firehose
-    // channels (news, music dumps) can't cluster at the top.
-    // Deterministic: same data + signals = same order.
-    const now = Date.now() / 1000;
-    const score = new Map<string, number>();
-    for (const v of out) {
-      score.set(v.id, bestScore(v, data.channels, medians, personal, now));
-    }
-    const byScore = (a: Vid, b: Vid) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0);
-    return interleaveChannels([...out].sort(byScore), byScore);
-  }, [data, dq, chan, pkMode, unwatchedOnly, watchedIds, medians, personal]);
+    // The one feed order: the seeded weighted shuffle (ranking.ts) —
+    // quality × R/★ tier weight × niche-echo, drawn with this load's seed,
+    // then the channel round-robin so firehose channels can't cluster.
+    // A new seed (refresh or dice) deals a genuinely different feed.
+    return shuffleFeed(
+      out,
+      data.channels,
+      medians,
+      personal,
+      Date.now() / 1000,
+      feedSeed,
+      niche
+    );
+  }, [data, dq, chan, pkMode, unwatchedOnly, watchedIds, medians, personal, feedSeed, niche]);
 
   const applyFilter = useCallback(() => {
     // Typing in search or changing filters should return to the grid
@@ -835,6 +854,15 @@ export function TubeApp() {
           </div>
           <div className="flex-1 sm:hidden" />
           <div className="flex items-center gap-1">
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={reshuffle}
+              aria-label="Shuffle the feed"
+              title="Shuffle the feed — a fresh deal of the same mix"
+            >
+              <Dices className="h-5 w-5" />
+            </Button>
             <Button
               variant="ghost"
               size="icon"
@@ -1248,8 +1276,9 @@ export function TubeApp() {
       <footer className="mt-auto border-t">
         <div className="flex flex-col gap-1 px-4 py-4 text-xs text-muted-foreground sm:flex-row sm:items-center sm:justify-between">
           <span>
-            ChadTube — a hand-curated video site with one transparent ranking
-            and a live feed of new uploads. Videos play via YouTube embeds.
+            ChadTube — a hand-curated video site whose feed reshuffles on
+            every visit and stays fed live from YouTube. Videos play via
+            YouTube embeds.
           </span>
           <span>
             Inspired by Karpathy’s TristanTube · curated from Tristan Hume’s
