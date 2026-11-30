@@ -21,6 +21,8 @@ interface WatchViewProps {
   video: Vid;
   queue: Vid[];
   channels: Chan[];
+  /** Similar videos from other channels — ranked by ranking.similarTo(). */
+  similar: Vid[];
   autoplay: boolean;
   theater: boolean;
   /** Resume position in seconds; undefined = start from the top. */
@@ -34,12 +36,15 @@ interface WatchViewProps {
   onProgress: (id: string, pos: number, dur: number) => void;
   onBack: () => void;
   onSelect: (v: Vid) => void;
+  /** Open a "More like this" recommendation: rebuilds the queue around it. */
+  onOpenSimilar: (v: Vid) => void;
 }
 
 export function WatchView({
   video,
   queue,
   channels,
+  similar,
   autoplay,
   theater,
   startAt,
@@ -50,6 +55,7 @@ export function WatchView({
   onProgress,
   onBack,
   onSelect,
+  onOpenSimilar,
 }: WatchViewProps) {
   const idx = queue.findIndex((v) => v.id === video.id);
   // Next wraps around a multi-video queue (playlist loop), but a 1-video
@@ -284,45 +290,83 @@ export function WatchView({
 
           {theater ? (
             // Theater: Up next becomes a horizontal strip below the player.
-            <div className="mt-5 px-4">
-              <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
-                Up next
-              </h2>
-              <div className="flex gap-3 overflow-x-auto pb-2">
-                {upNext.map((u) => (
-                  <button
-                    key={u.id}
-                    onClick={() => onSelect(u)}
-                    className="w-64 shrink-0 rounded-lg p-2 text-left hover:bg-accent"
-                  >
-                    <div className="relative aspect-video w-full overflow-hidden rounded-md bg-muted">
-                      <img
-                        src={thumbUrl(u.id)}
-                        alt=""
-                        loading="lazy"
-                        className="h-full w-full object-cover"
-                      />
-                      {fmtDur(u.d) && (
-                        <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
-                          {fmtDur(u.d)}
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1.5 line-clamp-2 text-sm font-medium">
-                      {u.t}
-                    </div>
-                    <div className="mt-0.5 text-xs text-muted-foreground">
-                      {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
-                    </div>
-                  </button>
-                ))}
-                {upNext.length === 0 && (
-                  <p className="p-4 text-sm text-muted-foreground">
-                    End of queue.
-                  </p>
-                )}
+            <>
+              <div className="mt-5 px-4">
+                <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
+                  Up next
+                </h2>
+                <div className="flex gap-3 overflow-x-auto pb-2">
+                  {upNext.map((u) => (
+                    <button
+                      key={u.id}
+                      onClick={() => onSelect(u)}
+                      className="w-64 shrink-0 rounded-lg p-2 text-left hover:bg-accent"
+                    >
+                      <div className="relative aspect-video w-full overflow-hidden rounded-md bg-muted">
+                        <img
+                          src={thumbUrl(u.id)}
+                          alt=""
+                          loading="lazy"
+                          className="h-full w-full object-cover"
+                        />
+                        {fmtDur(u.d) && (
+                          <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
+                            {fmtDur(u.d)}
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1.5 line-clamp-2 text-sm font-medium">
+                        {u.t}
+                      </div>
+                      <div className="mt-0.5 text-xs text-muted-foreground">
+                        {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                      </div>
+                    </button>
+                  ))}
+                  {upNext.length === 0 && (
+                    <p className="p-4 text-sm text-muted-foreground">
+                      End of queue.
+                    </p>
+                  )}
+                </div>
               </div>
-            </div>
+              {similar.length > 0 && (
+                <div className="mt-5 px-4">
+                  <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
+                    More like this
+                  </h2>
+                  <div className="flex gap-3 overflow-x-auto pb-2">
+                    {similar.map((u) => (
+                      <button
+                        key={u.id}
+                        onClick={() => onOpenSimilar(u)}
+                        className="w-64 shrink-0 rounded-lg p-2 text-left hover:bg-accent"
+                      >
+                        <div className="relative aspect-video w-full overflow-hidden rounded-md bg-muted">
+                          <img
+                            src={thumbUrl(u.id)}
+                            alt=""
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                          {fmtDur(u.d) && (
+                            <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
+                              {fmtDur(u.d)}
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1.5 line-clamp-2 text-sm font-medium">
+                          {u.t}
+                        </div>
+                        <div className="mt-0.5 text-xs text-muted-foreground">
+                          {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </>
           ) : (
             <div>
               <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
@@ -363,6 +407,44 @@ export function WatchView({
                     <p className="p-4 text-sm text-muted-foreground">
                       End of queue.
                     </p>
+                  )}
+                  {similar.length > 0 && (
+                    <div className="mt-3 border-t pt-3">
+                      <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
+                        More like this
+                      </h2>
+                      <div className="flex flex-col gap-1">
+                        {similar.map((u) => (
+                          <button
+                            key={u.id}
+                            onClick={() => onOpenSimilar(u)}
+                            className="flex gap-3 rounded-lg p-2 text-left hover:bg-accent"
+                          >
+                            <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-muted">
+                              <img
+                                src={thumbUrl(u.id)}
+                                alt=""
+                                loading="lazy"
+                                className="h-full w-full object-cover"
+                              />
+                              {fmtDur(u.d) && (
+                                <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
+                                  {fmtDur(u.d)}
+                                </span>
+                              )}
+                            </div>
+                            <div className="min-w-0">
+                              <div className="line-clamp-2 text-sm font-medium">
+                                {u.t}
+                              </div>
+                              <div className="mt-0.5 text-xs text-muted-foreground">
+                                {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
                   )}
                 </div>
               </ScrollArea>
