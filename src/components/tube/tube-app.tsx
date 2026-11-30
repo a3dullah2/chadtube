@@ -5,11 +5,8 @@ import {
   Bookmark,
   BookmarkCheck,
   Clock,
-  Dices,
   EyeOff,
   History,
-  Home,
-  Menu,
   Moon,
   RotateCcw,
   Search,
@@ -20,14 +17,6 @@ import { useTheme } from "next-themes";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
-import { Separator } from "@/components/ui/separator";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useToast } from "@/hooks/use-toast";
 import { WatchView } from "./watch-view";
@@ -50,7 +39,6 @@ import type {
   Chan,
   HistEntry,
   ProgressEntry,
-  SortMode,
   Tier,
   TubeData,
   Vid,
@@ -59,6 +47,7 @@ import {
   bestScore,
   buildPersonal,
   channelMedianViews,
+  similarTo,
 } from "./ranking";
 import {
   chanName,
@@ -68,13 +57,9 @@ import {
   fmtViews,
   interleaveChannels,
   metaJoin,
-  shuffleSeeded,
   TIER_COLORS,
-  TIER_LABELS,
   thumbUrl,
 } from "./utils";
-
-const TIERS: Tier[] = ["S", "A", "B", "C", "D", "R", "★"];
 
 type View = "home" | "watch" | "history" | "saved";
 
@@ -84,7 +69,6 @@ interface UrlParams {
   view?: string;
   c?: string;
   uw?: string;
-  s?: string;
   q?: string;
 }
 
@@ -98,8 +82,6 @@ function parseUrl(search: string): UrlParams {
   const c = sp.get("c");
   if (c) p.c = c;
   if (sp.get("uw") === "1") p.uw = "1";
-  const s = sp.get("s");
-  if (s && ["best", "newest", "curated", "views", "longest", "shuffle"].includes(s)) p.s = s;
   const q = sp.get("q");
   if (q) p.q = q;
   return p;
@@ -114,7 +96,7 @@ export function TubeApp() {
   const [current, setCurrent] = useState<Vid | null>(null);
   const [queue, setQueue] = useState<Vid[]>([]);
   const [q, setQ] = useState("");
-  // Heavy filtering/sorting over 30k videos is deferred so typing stays snappy.
+  // Heavy filtering/ranking over 30k videos is deferred so typing stays snappy.
   const dq = useDeferredValue(q);
   // One unified feed: every tier merged — original channels, R, the niche
   // playlist (★) and S-tier all rank in a single list. The bootstrap fetch
@@ -123,12 +105,10 @@ export function TubeApp() {
   const [chan, setChan] = useState<number | null>(null);
   // "What haven't I seen" — hides videos with recorded progress or history.
   const [unwatchedOnly, setUnwatchedOnly] = useState(false);
-  // Default sort is the ranked "Best" feed (see ranking.ts): tier weight ×
-  // engagement-vs-channel-median × gentle recency, nudged by this browser's
-  // own watch data. Deterministic and identical for everyone with no
-  // history — "no algorithm" stays true; this one is just honest math.
-  const [sort, setSort] = useState<SortMode>("best");
-  const [seed, setSeed] = useState(1);
+  // The feed has exactly one order: the ranked feed from ranking.ts (tier
+  // weight × engagement-vs-channel-median × gentle recency, nudged by this
+  // browser's own watch data). No sort options — this ranking IS the feed:
+  // deterministic and identical for everyone with no history.
   // Pakistani mode: hide Pakistani news & Islamic channels (Dunya News, the
   // Ghamidi circle, SAMAA/Geo reposts, ...) from feed and search.
   const [pkMode, setPkMode] = useState(false);
@@ -141,7 +121,6 @@ export function TubeApp() {
   const gridRef = useRef<HTMLDivElement | null>(null);
   const [gridMetrics, setGridMetrics] = useState({ cols: 1, rowH: 260, top: 0 });
   const [scrollState, setScrollState] = useState({ y: 0, vh: 800, vw: 1280 });
-  const [drawer, setDrawer] = useState(false);
   const [hist, setHist] = useState<HistEntry[]>([]);
   // Saved (bookmarks) + watch progress — localStorage-backed via store.ts.
   const [saved, setSaved] = useState<BookmarkEntry[]>([]);
@@ -243,7 +222,7 @@ export function TubeApp() {
           d = await boot;
         } else {
           const r = await fetch(
-            `/api/videos?v=3&shard=core${reloadTick ? `&retry=${reloadTick}` : ""}`
+            `/api/videos?v=4&shard=core${reloadTick ? `&retry=${reloadTick}` : ""}`
           );
           if (!r.ok) throw new Error("bad response");
           d = (await r.json()) as TubeData;
@@ -266,7 +245,7 @@ export function TubeApp() {
   const fetchFull = useCallback(() => {
     if (fetchFullRef.current) return;
     fetchFullRef.current = true;
-    fetch("/api/videos?v=3")
+    fetch("/api/videos?v=4")
       .then((r) => {
         if (!r.ok) throw new Error("bad response");
         return r.json() as Promise<TubeData>;
@@ -395,7 +374,6 @@ export function TubeApp() {
   const applyUrl = useCallback(
     (p: UrlParams, recordHist: boolean) => {
       suppressUrlRef.current = true;
-      setSort(p.s ? (p.s as SortMode) : "best");
       setUnwatchedOnly(p.uw === "1");
       setQ(p.q ?? "");
       setView(
@@ -474,7 +452,6 @@ export function TubeApp() {
       if (cid) sp.set("c", cid);
     }
     if (unwatchedOnly) sp.set("uw", "1");
-    if (sort !== "best") sp.set("s", sort);
     if (dq.trim()) sp.set("q", dq.trim());
     const qs = sp.toString();
     const target = `${window.location.pathname}${qs ? `?${qs}` : ""}`;
@@ -493,7 +470,7 @@ export function TubeApp() {
     }
     if (navChanged) history.pushState(null, "", target);
     else history.replaceState(null, "", target);
-  }, [mounted, view, current?.id, chan, unwatchedOnly, sort, dq, channels]);
+  }, [mounted, view, current?.id, chan, unwatchedOnly, dq, channels]);
 
   // Videos the user has already engaged with (progress or history) — powers
   // the Unwatched filter.
@@ -543,30 +520,19 @@ export function TubeApp() {
     // channel copy in the mixed feed (the ★ filter still shows the full playlist).
     const seen = new Set<string>();
     out = out.filter((v) => !seen.has(v.id) && seen.add(v.id));
-    if (sort === "best") {
-      // Ranked feed: tier weight × engagement-vs-channel-median × gentle
-      // recency, nudged by this browser's watch data (see ranking.ts), then
-      // the same channel round-robin as Newest so firehoses still can't
-      // cluster at the top. Deterministic: same data + signals = same order.
-      const now = Date.now() / 1000;
-      const score = new Map<string, number>();
-      for (const v of out) {
-        score.set(v.id, bestScore(v, data.channels, medians, personal, now));
-      }
-      const byScore = (a: Vid, b: Vid) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0);
-      out = interleaveChannels([...out].sort(byScore), byScore);
-    } else if (sort === "newest") {
-      // Healthy feed: newest-first inside each channel, then round-robin
-      // across channels so firehose channels (news, music dumps) can't
-      // cluster at the top. Single-channel filters degenerate to identity.
-      out = interleaveChannels(
-        [...out].sort((a, b) => (b.ts ?? 0) - (a.ts ?? 0) || b.v - a.v)
-      );
-    } else if (sort === "views") out = [...out].sort((a, b) => b.v - a.v);
-    else if (sort === "longest") out = [...out].sort((a, b) => b.d - a.d);
-    else if (sort === "shuffle") out = shuffleSeeded(out, seed);
-    return out;
-  }, [data, dq, chan, sort, seed, pkMode, unwatchedOnly, watchedIds, medians, personal]);
+    // The one feed order: the ranked feed (see ranking.ts) — tier weight ×
+    // engagement-vs-channel-median × gentle recency, nudged by this
+    // browser's watch data, then the channel round-robin so firehose
+    // channels (news, music dumps) can't cluster at the top.
+    // Deterministic: same data + signals = same order.
+    const now = Date.now() / 1000;
+    const score = new Map<string, number>();
+    for (const v of out) {
+      score.set(v.id, bestScore(v, data.channels, medians, personal, now));
+    }
+    const byScore = (a: Vid, b: Vid) => (score.get(b.id) ?? 0) - (score.get(a.id) ?? 0);
+    return interleaveChannels([...out].sort(byScore), byScore);
+  }, [data, dq, chan, pkMode, unwatchedOnly, watchedIds, medians, personal]);
 
   const applyFilter = useCallback(() => {
     // Typing in search or changing filters should return to the grid
@@ -593,6 +559,33 @@ export function TubeApp() {
     [pushHist]
   );
 
+  /** Open a "More like this" recommendation — it is not part of the
+      current queue, so the queue is rebuilt around it first. */
+  const openSimilar = useCallback(
+    (v: Vid) => {
+      if (data) setQueue(buildQueue(v, data.videos));
+      setCurrent(v);
+      pushHist(v.id);
+      window.scrollTo({ top: 0 });
+    },
+    [data, buildQueue, pushHist]
+  );
+
+  // The "More like this" rail: similar videos from OTHER channels, ranked
+  // by title overlap first with the same feed score as tie-break
+  // (ranking.ts). Recomputed only when the playing video changes.
+  const similar = useMemo(() => {
+    if (!data || !current) return [];
+    return similarTo(
+      current,
+      data.videos,
+      data.channels,
+      medians,
+      personal,
+      Date.now() / 1000
+    );
+  }, [data, current, medians, personal]);
+
   const togglePk = useCallback(() => {
     const next = !pkMode;
     setPkMode(next);
@@ -609,15 +602,6 @@ export function TubeApp() {
         : "Pakistani channels are back in the feed",
     });
   }, [pkMode, applyFilter, toast]);
-
-  const reshuffle = useCallback(() => {
-    setSort("shuffle");
-    setSeed(Math.floor(Math.random() * 1e9));
-    toast({
-      title: "Shuffled",
-      description: `${filtered.length.toLocaleString()} videos in a brand-new order`,
-    });
-  }, [filtered.length, toast]);
 
   // ---- Grid virtualization: scroll tracking ------------------------------
   // The grid renders a sliding window of rows (windowing) instead of
@@ -656,7 +640,7 @@ export function TubeApp() {
   }, [view, syncScroll]);
 
   // Reactive subtitle: says what's actually on screen, not the same static
-  // line for every filter/sort combination.
+  // line for every filter combination.
   const scopeText = useMemo(() => {
     if (chan !== null) {
       const c = channels[chan];
@@ -664,22 +648,9 @@ export function TubeApp() {
     }
     return "across the whole line-up — one feed, every tier merged";
   }, [chan, channels]);
-  const sortText =
-    sort === "best"
-      ? " · ranked: tier quality × engagement × freshness, nudged by what you watch"
-      : sort === "shuffle"
-        ? " · freshly shuffled"
-        : sort === "views"
-          ? " · most viewed first"
-          : sort === "longest"
-            ? " · longest first"
-            : sort === "curated"
-              ? " · in channel order"
-              : "";
 
   const goHome = useCallback(() => {
     setView("home");
-    setDrawer(false);
   }, []);
 
   // Leaving the watch view drops the current video, so the URL stops
@@ -773,128 +744,7 @@ export function TubeApp() {
         ? m
         : next;
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gridShown, data, filtered, scrollState.vw, mounted, resumeList.length, syncScroll]);
-
-  const navItem = (
-    icon: React.ReactNode,
-    label: string,
-    active: boolean,
-    onClick: () => void
-  ) => (
-    <button
-      onClick={onClick}
-      className={`flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium hover:bg-accent ${
-        active ? "bg-accent" : ""
-      }`}
-    >
-      {icon}
-      {label}
-    </button>
-  );
-
-  const sidebarContent = (onNavigate?: () => void) => (
-    <div className="flex h-full flex-col">
-      <div className="p-3">
-        {navItem(<Home className="h-4 w-4" />, "Home", view === "home", () => {
-          setChan(null);
-          applyFilter();
-          goHome();
-          onNavigate?.();
-        })}
-        {navItem(<Bookmark className="h-4 w-4" />, "Saved", view === "saved", () => {
-          setView("saved");
-          setDrawer(false);
-          onNavigate?.();
-        })}
-        {navItem(<History className="h-4 w-4" />, "History", view === "history", () => {
-          setView("history");
-          setDrawer(false);
-          onNavigate?.();
-        })}
-      </div>
-      <Separator />
-      <div className="flex-1 overflow-y-auto p-3">
-        {data ? (
-          <>
-            <p className="px-2 pb-1 pt-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-              {channels.length} curated channels
-            </p>
-            <button
-              onClick={() => {
-                setChan(null);
-                applyFilter();
-                setView("home");
-                onNavigate?.();
-              }}
-              className={`mt-1 flex w-full items-center justify-between rounded-lg px-3 py-1.5 text-sm hover:bg-accent ${
-                chan === null ? "bg-accent font-medium" : ""
-              }`}
-            >
-              All channels
-            </button>
-            {TIERS.map((t) => {
-              const list = channels
-                .map((c, i) => ({ c, i }))
-                .filter((x) => x.c.tier === t);
-              if (!list.length) return null;
-              return (
-                <div key={t} className="mt-3">
-                  <p className="flex items-center gap-2 px-2 pb-1 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
-                    <span
-                      className="inline-block h-2 w-2 rounded-full"
-                      style={{ backgroundColor: TIER_COLORS[t] }}
-                    />
-                    {t} — {TIER_LABELS[t]}
-                  </p>
-                  {list.map(({ c, i }) => (
-                    <button
-                      key={c.cid}
-                      onClick={() => {
-                        setChan(i);
-                        applyFilter();
-                        setView("home");
-                        onNavigate?.();
-                      }}
-                      className={`flex w-full items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-sm hover:bg-accent ${
-                        chan === i ? "bg-accent font-medium" : ""
-                      }`}
-                    >
-                      <span className="truncate">{c.n}</span>
-                      <span className="shrink-0 text-xs text-muted-foreground">
-                        {c.count}
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              );
-            })}
-          </>
-        ) : loadError ? (
-          <div className="space-y-2 p-2 text-sm text-muted-foreground">
-            <p>Library unavailable.</p>
-            <Button
-              variant="outline"
-              size="sm"
-              className="w-full gap-2"
-              onClick={() => {
-                setLoadError(false);
-                setReloadTick((t) => t + 1);
-              }}
-            >
-              <RotateCcw className="h-4 w-4" /> Retry
-            </Button>
-          </div>
-        ) : (
-          <div className="space-y-2 p-2">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <Skeleton key={i} className="h-6 w-full" />
-            ))}
-          </div>
-        )}
-      </div>
-    </div>
-  );
 
   const chipCls = (active: boolean) =>
     `flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-sm font-medium transition ${
@@ -953,15 +803,6 @@ export function TubeApp() {
       {/* Header */}
       <header className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         <div className="flex h-14 items-center gap-2 px-3 sm:px-4">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="md:hidden"
-            onClick={() => setDrawer(true)}
-            aria-label="Open menu"
-          >
-            <Menu className="h-5 w-5" />
-          </Button>
           <LogoTag className="m-0 flex items-center">
             <button
               className="flex items-center gap-2 text-lg font-bold tracking-tight"
@@ -997,19 +838,18 @@ export function TubeApp() {
             <Button
               variant="ghost"
               size="icon"
-              onClick={reshuffle}
-              aria-label="Shuffle everything"
-            >
-              <Dices className="h-5 w-5" />
-            </Button>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="hidden sm:inline-flex"
               onClick={() => setView("history")}
               aria-label="Watch history"
             >
               <History className="h-5 w-5" />
+            </Button>
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={() => setView("saved")}
+              aria-label="Saved videos"
+            >
+              <Bookmark className="h-5 w-5" />
             </Button>
             <Button
               variant="ghost"
@@ -1054,43 +894,6 @@ export function TubeApp() {
       </header>
 
       <div className="flex flex-1">
-        {/* Desktop sidebar — hidden in theater mode so the player gets the
-            full content width, like YouTube collapsing its guide rail. */}
-        <aside
-          className={
-            theater && view === "watch"
-              ? "hidden"
-              : "sticky top-14 hidden h-[calc(100vh-3.5rem)] w-60 shrink-0 overflow-y-auto border-r md:block"
-          }
-        >
-          {sidebarContent()}
-        </aside>
-
-        {/* Mobile drawer */}
-        {drawer && (
-          <div className="fixed inset-0 z-[60] md:hidden">
-            <div
-              className="absolute inset-0 bg-black/50"
-              onClick={() => setDrawer(false)}
-              aria-hidden="true"
-            />
-            <div className="absolute inset-y-0 left-0 w-72 border-r bg-background">
-              <div className="flex items-center justify-between border-b px-3 py-2">
-                <span className="text-sm font-semibold">Browse</span>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  onClick={() => setDrawer(false)}
-                  aria-label="Close menu"
-                >
-                  <X className="h-5 w-5" />
-                </Button>
-              </div>
-              {sidebarContent(() => setDrawer(false))}
-            </div>
-          </div>
-        )}
-
         <main id="main" className="min-w-0 flex-1">
           {view === "watch" && current && data ? (
             <WatchView
@@ -1102,6 +905,7 @@ export function TubeApp() {
               video={current}
               queue={queue}
               channels={channels}
+              similar={similar}
               autoplay={autoplay}
               theater={theater}
               startAt={resumeStart(progress[current.id])}
@@ -1112,6 +916,7 @@ export function TubeApp() {
               onProgress={pushProgress}
               onBack={goHome}
               onSelect={openInQueue}
+              onOpenSimilar={openSimilar}
             />
           ) : view === "history" ? (
             <div className="mx-auto max-w-4xl px-4 py-4">
@@ -1125,7 +930,7 @@ export function TubeApp() {
               </div>
               {histVids.length === 0 ? (
                 <p className="py-16 text-center text-muted-foreground">
-                  Nothing watched yet — hit the dice and shuffle something up.
+                  Nothing watched yet — what you watch shows up here.
                 </p>
               ) : (
                 <div className="flex flex-col gap-1">
@@ -1257,8 +1062,7 @@ export function TubeApp() {
                 </div>
               )}
 
-              {/* Filter chips — wraps on small screens instead of scrolling
-                  the sort control off the viewport. */}
+              {/* Filter chips */}
               <div className="sticky top-14 z-40 border-b bg-background/95 backdrop-blur">
                 <div className="flex flex-wrap items-center gap-2 px-4 py-2">
                   {uwChip()}
@@ -1276,25 +1080,6 @@ export function TubeApp() {
                       </button>
                     </Badge>
                   )}
-                  <div className="ml-auto w-full sm:w-auto sm:pl-2">
-                    <Select value={sort} onValueChange={(v) => { setSort(v as SortMode); applyFilter(); }}>
-                      <SelectTrigger
-                        size="sm"
-                        className="w-[150px] rounded-full"
-                        aria-label="Sort videos"
-                      >
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="best">Best</SelectItem>
-                        <SelectItem value="newest">Newest first</SelectItem>
-                        <SelectItem value="curated">By channel order</SelectItem>
-                        <SelectItem value="views">Most viewed</SelectItem>
-                        <SelectItem value="longest">Longest</SelectItem>
-                        <SelectItem value="shuffle">Shuffled</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </div>
                 </div>
               </div>
 
@@ -1309,7 +1094,6 @@ export function TubeApp() {
                       " · ",
                       <span key="scope">{scopeText}</span>,
                     ]}
-                    {sortText}
                     {liveCount > 0 && (
                       <>
                         {" · "}
