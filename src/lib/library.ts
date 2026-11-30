@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { readFile, stat } from "fs/promises";
 import { gzipSync } from "zlib";
 import path from "path";
+import { EXTRA_CHANNELS } from "./extra-channels";
 
 /**
  * Server-side loader for the video library.
@@ -115,12 +116,19 @@ async function entry(): Promise<CacheEntry> {
     });
   }
 
-  // Channels: strip the nested videos arrays (never consumed client-side).
+  // Channels: strip the nested videos arrays (never consumed client-side),
+  // then append the curated S-tier additions (see extra-channels.ts).
+  // Appending — never splicing — keeps every harvested video's channel
+  // index valid; the additions carry no snapshot rows and surface through
+  // the live RSS overlay, which picks them up via getChannelRefs below.
   const data: CleanData = {
-    channels: channels.map((c) => {
-      const { videos: _stripped, ...rest } = c;
-      return rest;
-    }),
+    channels: [
+      ...channels.map((c) => {
+        const { videos: _stripped, ...rest } = c;
+        return rest;
+      }),
+      ...EXTRA_CHANNELS,
+    ],
     videos,
     meta,
   };
@@ -142,21 +150,36 @@ export interface ChannelRef {
   /** YouTube channel id (UC…) or playlist id (PL…, the ★ pseudo-channel). */
   cid: string;
   pk?: number;
+  /** True when the snapshot carries no videos for this channel — the
+      curated S-tier additions (see extra-channels.ts). The live sweep
+      lifts the recency cutoff for them: with zero harvested rows they
+      would otherwise stay invisible until their next upload. */
+  bare?: boolean;
 }
 
 /** All library channels with their ids — the live sweep's work list. */
 export async function getChannelRefs(): Promise<ChannelRef[]> {
   const e = await entry();
+  // Snapshot row count per channel index: the basis of the `bare` flag.
+  const counts = new Array<number>(e.data.channels.length).fill(0);
+  for (const v of e.data.videos) {
+    const c = v.c as number;
+    if (typeof c === "number" && c >= 0 && c < counts.length) counts[c]++;
+  }
   const out: ChannelRef[] = [];
+  let i = 0;
   for (const c of e.data.channels) {
     const cid = typeof c.cid === "string" ? c.cid : "";
-    if (!cid) continue;
-    out.push({
-      n: typeof c.n === "string" ? c.n : "",
-      tier: typeof c.tier === "string" ? c.tier : "R",
-      cid,
-      pk: c.pk === 1 ? 1 : undefined,
-    });
+    if (cid) {
+      out.push({
+        n: typeof c.n === "string" ? c.n : "",
+        tier: typeof c.tier === "string" ? c.tier : "R",
+        cid,
+        pk: c.pk === 1 ? 1 : undefined,
+        bare: counts[i] === 0 || undefined,
+      });
+    }
+    i++;
   }
   return out;
 }

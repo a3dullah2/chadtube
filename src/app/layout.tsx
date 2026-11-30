@@ -20,7 +20,7 @@ export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: "ChadTube — your personal nerd TV",
   description:
-    "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
+    "A hand-curated video site: 345 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
   keywords: ["ChadTube", "curated", "YouTube", "nerd TV"],
   alternates: { canonical: "/" },
   openGraph: {
@@ -29,7 +29,7 @@ export const metadata: Metadata = {
     url: "/",
     title: "ChadTube — your personal nerd TV",
     description:
-      "333 curated channels, 30k+ videos in one ranked feed, live new uploads from YouTube. Bookmarks, watch progress, and a Continue watching rail.",
+      "345 curated channels, 30k+ videos in one 60/40 shuffled feed, live new uploads from YouTube. Bookmarks, watch progress, and a Continue watching rail.",
     // 1200x630 banner rendered by src/app/api/og/route.tsx — per-video pages
     // override it with the video's real thumbnail in page.tsx.
     images: [{ url: "/api/og", width: 1200, height: 630, alt: "ChadTube — your personal nerd TV" }],
@@ -38,7 +38,7 @@ export const metadata: Metadata = {
     card: "summary_large_image",
     title: "ChadTube — your personal nerd TV",
     description:
-      "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
+      "A hand-curated video site: 345 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
   },
 };
 

@@ -4,14 +4,18 @@ import { getChannelRefs, getLibraryMaxTs } from "./library";
  * The live-feed overlay: new uploads served straight from YouTube's public
  * RSS, merged over the yt-dlp snapshot at request time.
  *
- * Every library channel (all 333 of them, plus the ★ niche playlist, which
+ * Every library channel (345 of them — the harvested set plus the curated
+ * S-tier additions from extra-channels.ts, plus the ★ niche playlist, which
  * has its own playlist feed) exposes an unauthenticated RSS endpoint with
  * the 15 most recent uploads — id, title, publish time and view count.
- * One sweep fetches them all concurrently, keeps entries published after
- * the dataset's newest upload (minus a safety window; the client dedupes
- * the overlap by id), and maps them onto their channel index so they ride
- * the exact same pipeline as harvested rows: tier badge from the channel,
- * Best-score ranking, search, unwatched filtering, Pakistani mode.
+ * One sweep fetches them all concurrently and keeps entries published
+ * after the dataset's newest upload (minus a safety window; the client
+ * dedupes the overlap by id) — except for "bare" channels, the curated
+ * additions with zero snapshot rows, whose whole RSS window ships so a
+ * channel added by curation is visible on day one. Rows map onto their
+ * channel index so they ride the exact same pipeline as harvested rows:
+ * tier badge from the channel, weighted shuffle, search, unwatched
+ * filtering, Pakistani mode.
  *
  * Duration is the one field RSS doesn't carry, so live rows show no
  * duration badge until the next harvest bakes them into the snapshot
@@ -158,8 +162,14 @@ async function sweep(): Promise<SweepResult> {
         if (!xml) continue;
         ok++;
         const isPlaylistRow = ch.tier === "★";
+        // Bare channels (the curated S additions — no snapshot rows) skip
+        // the recency cutoff: their RSS window IS their catalog, and the
+        // cutoff would hide them until their next upload. Harvested
+        // channels keep the cutoff — their pre-snapshot uploads already
+        // live in the snapshot and the client dedupes the overlap by id.
+        const cutoff = ch.bare ? 0 : since;
         for (const e of parseFeed(xml)) {
-          if (e.ts <= since || seen.has(e.id)) continue;
+          if (e.ts <= cutoff || seen.has(e.id)) continue;
           if (SHORTS_TITLE.test(e.t)) continue;
           const c = idxByCid.get(ch.cid);
           if (c === undefined) continue;
