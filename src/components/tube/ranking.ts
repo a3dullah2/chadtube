@@ -27,8 +27,9 @@ import { interleaveChannels } from "./utils";
  *  - watched demotion: videos you already engaged with sink (×0.35) instead
  *    of disappearing.
  *
- * shuffleFeed() turns that score into the actual feed — see its doc below.
- * similarTo() powers the watch page's "More like this" rail.
+ * shuffleFeed() turns that score into the actual feed — a fresh weighted
+ * deal on every page load, mixed 60% niche (R/★) / 40% new. See its doc
+ * below. similarTo() powers the watch page's "More like this" rail.
  */
 
 /** Hand-tier weight. ★ is the raw playlist pseudo-channel, same as R. */
@@ -175,19 +176,30 @@ export function bestScore(
   return base * boost * demote;
 }
 
-/** Draw weight per tier in the feed shuffle. R (channels discovered from
-    the niche playlist) and ★ (the playlist itself) are the point of this
-    site — they draw far harder than the polished S/A tiers, which still
-    land steadily but no longer own the top of the feed. */
+/** Draw weight per tier *inside* its pool. The feed's overall R vs new mix
+    is a hard quota (see shuffleFeed), so these weights no longer pit tiers
+    against each other across pools — they rank the line-up WITHIN each
+    pool: S leads the new pool, and R/★ keep a mild quality tilt inside the
+    niche pool where both share the same weight. */
 export const FEED_TIER_WEIGHT: Record<Tier, number> = {
   S: 1.3,
   A: 1.15,
   B: 0.8,
   C: 0.6,
   D: 0.45,
-  R: 3.2,
-  "★": 3.2,
+  R: 1.0,
+  "★": 1.0,
 };
+
+/** The feed's mix: the niche (R channels + the ★ playlist) owns R_SHARE of
+    the feed, the new half — S/A/B/C/D, the curated S additions among them —
+    gets the rest. Enforced over the FEED_MIX_WINDOW head: every window a
+    viewer actually scrolls is dealt to the exact split. Beyond it the new
+    pool keeps a 40% offer until it runs dry (the catalog only carries ~30%
+    non-R videos), and the niche pool fills the rest — "more R" is the
+    honest answer at the very bottom of a full-library binge. */
+export const R_SHARE = 0.6;
+export const FEED_MIX_WINDOW = 240;
 
 /** Niche-echo boost: every 4 title words shared with the R/★ vocabulary
     add this much relative draw weight, capped at +×1.8 (→ ×2.8 total) so
@@ -244,16 +256,30 @@ export function rCorpusTokens(videos: Vid[], channels: Chan[]): Set<string> {
 }
 
 /**
- * The feed: a seeded weighted shuffle, not a static ranking.
+ * The feed: a seeded weighted shuffle with a hard mix quota.
  *
- * Draw weight = bestScore × FEED_TIER_WEIGHT × niche-echo boost. Videos are
- * ordered by ln(U)/weight — the Efraimidis–Spirakis trick, weighted-random
- * sampling without replacement: heavier videos surface sooner, and the
- * whole order re-deals with the seed. The seed is fresh on every page load,
- * so a refresh deals a different feed; the dice button deals again. After
- * the draw, the channel round-robin (interleaveChannels) still keeps
- * firehose channels from clustering, and bestScore's watched demotion
- * keeps the deal leaning unwatched.
+ * The catalog splits into two pools — the niche (R channels + the ★
+ * playlist) and the new half (S/A/B/C/D, the curated S additions among
+ * them; their uploads ride in live). Each pool is drawn in ln(U)/weight
+ * order (Efraimidis–Spirakis, weighted-random without replacement) using
+ * weight = bestScore × FEED_TIER_WEIGHT × niche-echo boost, then passed
+ * through the channel round-robin so firehose channels can't cluster
+ * inside their pool. The two clean line-ups are dealt into a slot plan:
+ *
+ *  - the FEED_MIX_WINDOW-slot head — every window a viewer actually
+ *    scrolls — is dealt R_SHARE niche / (1 − R_SHARE) new, so the feed
+ *    reads 60% R/★ and 40% new on every visit, with the new half led by
+ *    S-tier (the curated additions) and niche-echoing titles;
+ *  - the tail keeps offering the new pool a 40% share until it runs dry,
+ *    then the niche pool fills the rest;
+ *  - which slots go to which pool is itself shuffled with the feed's rng,
+ *    so the mix never settles into a rigid R,R,new,R,new pattern.
+ *
+ * The seed is fresh on every page load (a refresh deals a different feed)
+ * and the dice button deals again; bestScore's watched demotion keeps the
+ * deal leaning unwatched. Quota only REORDERS — every video still appears
+ * exactly once, and backfill keeps the output length exact when a pool is
+ * smaller than its share (e.g. filtered or searched feeds).
  */
 export function shuffleFeed(
   videos: Vid[],
@@ -265,25 +291,79 @@ export function shuffleFeed(
   niche: Set<string>
 ): Vid[] {
   const rng = mulberry32(seed);
-  const weighted: { v: Vid; key: number }[] = [];
+
+  /** One pool's weighted draw: ln(U)/weight keys, heaviest first. */
+  const drawOrder = (pool: Vid[]): { v: Vid; key: number }[] => {
+    const out: { v: Vid; key: number }[] = [];
+    for (const v of pool) {
+      const quality = Math.max(bestScore(v, channels, medians, personal, now), 0.08);
+      const tier = (channels[v.c]?.tier as Tier | undefined) ?? "R";
+      const tw = FEED_TIER_WEIGHT[tier] ?? 1;
+      let hits = 0;
+      if (niche.size) for (const t of tokensOf(v)) if (niche.has(t)) hits++;
+      const echo = Math.min(NICHE_ECHO_CAP, hits * NICHE_ECHO_PER_HIT);
+      const w = quality * tw * (1 + echo);
+      out.push({ v, key: Math.log(Math.max(rng(), 1e-12)) / w });
+    }
+    out.sort((a, b) => b.key - a.key);
+    return out;
+  };
+
+  const rPool: Vid[] = [];
+  const nPool: Vid[] = [];
   for (const v of videos) {
-    const quality = Math.max(bestScore(v, channels, medians, personal, now), 0.08);
     const tier = (channels[v.c]?.tier as Tier | undefined) ?? "R";
-    const tw = FEED_TIER_WEIGHT[tier] ?? 1;
-    let hits = 0;
-    if (niche.size) for (const t of tokensOf(v)) if (niche.has(t)) hits++;
-    const echo = Math.min(NICHE_ECHO_CAP, hits * NICHE_ECHO_PER_HIT);
-    const w = quality * tw * (1 + echo);
-    weighted.push({ v, key: Math.log(Math.max(rng(), 1e-12)) / w });
+    (tier === "R" || tier === "★" ? rPool : nPool).push(v);
   }
-  weighted.sort((a, b) => b.key - a.key);
-  const keyById = new Map<string, number>(
-    weighted.map((x): [string, number] => [x.v.id, x.key])
+
+  const rDraw = drawOrder(rPool);
+  const nDraw = drawOrder(nPool);
+  // Draw-key lookup for the round-robin comparator: each pass surfaces each
+  // channel's best-drawn remaining video, per pool.
+  const keyOf = new Map<string, number>(
+    rDraw.map((x): [string, number] => [x.v.id, x.key])
   );
-  return interleaveChannels(
-    weighted.map((x) => x.v),
-    (a, b) => (keyById.get(b.id) ?? 0) - (keyById.get(a.id) ?? 0)
+  for (const x of nDraw) keyOf.set(x.v.id, x.key);
+  const cmp = (a: Vid, b: Vid) => (keyOf.get(b.id) ?? 0) - (keyOf.get(a.id) ?? 0);
+  const rLine = interleaveChannels(
+    rDraw.map((x) => x.v),
+    cmp
   );
+  const nLine = interleaveChannels(
+    nDraw.map((x) => x.v),
+    cmp
+  );
+
+  // The slot plan: `true` = new-pool slot. Head window gets the exact mix,
+  // tail keeps a 40% offer for the new pool until supply runs out.
+  const total = videos.length;
+  const head = Math.min(total, FEED_MIX_WINDOW);
+  const headN = Math.min(nLine.length, Math.round(head * (1 - R_SHARE)));
+  const tailLen = total - head;
+  const tailN = Math.min(nLine.length - headN, Math.round(tailLen * (1 - R_SHARE)));
+
+  /** `nSlots` true slots scattered through `len` positions, Fisher–Yates
+      with the feed's own rng — pool placement is part of the deal. */
+  const scatter = (len: number, nSlots: number): boolean[] => {
+    const slots: boolean[] = Array.from({ length: len }, (_, i) => i < nSlots);
+    for (let i = slots.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [slots[i], slots[j]] = [slots[j], slots[i]];
+    }
+    return slots;
+  };
+
+  const out: Vid[] = [];
+  let ri = 0;
+  let ni = 0;
+  for (const isNew of [...scatter(head, headN), ...scatter(tailLen, tailN)]) {
+    // Draw from the slot's pool; backfill from the other when it runs dry.
+    // Invariant: slots left = videos left, so the output is always exactly
+    // `total` rows with every video exactly once.
+    const fromNew = isNew ? ni < nLine.length : ri >= rLine.length;
+    out.push(fromNew ? nLine[ni++] : rLine[ri++]);
+  }
+  return out;
 }
 
 /** Original token extractor — kept as the one place that regexes a title;
