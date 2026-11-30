@@ -31,8 +31,9 @@ export interface TubeData {
 
 export type Tier = "S" | "A" | "B" | "C" | "D" | "R" | "★";
 
-/** The feed has exactly one order — the ranked feed in ranking.ts. There
-    are no sort modes. */
+/** The feed has exactly one order: the seeded weighted shuffle in
+    ranking.ts — a fresh deal on every page load, re-dealt by the dice
+    button. There are no sort modes. */
 
 export interface HistEntry {
   id: string;

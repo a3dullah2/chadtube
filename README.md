@@ -1,35 +1,44 @@
 # ChadTube
 
-A personal video site built around curation instead of engagement bait: hand-tiered channels, one unified ranked feed fed live from YouTube, zero tracking. Built with Next.js + React 19 + Tailwind 4 + shadcn/ui.
+A personal video site built around curation instead of engagement bait: hand-tiered channels, one unified ever-reshuffling feed fed live from YouTube, zero tracking. Built with Next.js + React 19 + Tailwind 4 + shadcn/ui.
 
 ## Features
 
 - **One feed, everything in it** — original channels, R, the ★ niche playlist and S-tier all rank in a single unified list; the old per-tier feeds are gone
-- **No Shorts, no sidebar, no sort options** — long-form only (≤60s clips and anything tagged #shorts are dropped server-side), the channel side panel is replaced by header navigation, and the feed has exactly one order
+- **No Shorts, no sidebar, no sort options** — long-form only (≤60s clips and anything tagged #shorts are dropped server-side), the channel side panel is replaced by header navigation, and the dice button reshuffles instead of a sort menu
 - **Live data** — new uploads are pulled from YouTube's public RSS (`/api/live`) and merged over the harvested snapshot, so the feed stays current between re-harvests. See [Live feed](#live-feed)
 - **333 curated channels / 30k+ videos** organized by topic, with a Tristan Hume-style quality grading (S / A / B / C / D / R / ★)
-- **Ranked feed** — a transparent ranking, not a black box. See [Feed ranking](#feed-ranking)
+- **Shuffled niche feed** — a fresh weighted shuffle on every page load: R-tier and the ★ playlist lead, videos echoing their titles get boosted, S/A stay sprinkled in; the header dice deals again on demand. See [The feed](#the-feed)
 - **More like this** — the watch page recommends similar videos from *other* channels: title overlap first, the same feed score as tie-break
 - **Bookmarks** — hover any card (or long-press on touch) to save it; manage everything in the Saved view
 - **Watch progress** — positions are sampled every 5s, so the home screen shows a red watched-ratio bar on thumbnails and a "Continue watching" strip that resumes 5 seconds back
 - **History** — everything you watched, with per-item remove and clear-all
 - Single-player YouTube embed with native controls; no URL routing (views are pure client state)
 
-## Feed ranking
+## The feed
 
-The feed's single ranking scores every video as:
+One feed, freshly dealt on every page load — a refresh always shows a different order of the same weighted mix, and the header dice button deals again without a reload. Each video's draw weight is:
 
 ```
-(0.45 · tier + 0.35 · engagement + 0.20 · recency) × channel affinity × watched demotion
+weight = bestScore × tier weight × niche-echo boost
 ```
 
-- **tier** — the hand-curated channel grade (S = 1.0 … R = 0.2); curation stays the backbone, so the unified feed still leads with S & A while R-tier gems surface through engagement and your own watch habits
-- **engagement** — views relative to the channel's own median (log-scaled), so niche-channel hits outrank firehose filler
-- **recency** — gentle decay with a high floor; ten-year-old gems are not buried, and brand-new uploads score highest
-- **channel affinity** — channels you watch, finish or bookmark float up, capped at ×1.35, computed only from your browser's localStorage
-- **watched demotion** — videos you already engaged with sink (×0.35) but stay visible; the Unwatched filter does the hard hiding
+- **bestScore** — the transparent quality term:
 
-After scoring, the feed runs a channel round-robin so firehose channels can't cluster at the top. Deterministic: same data + same signals = same order, no dice. There are no sort options — this ranking is the one feed order.
+  ```
+  (0.45 · tier + 0.35 · engagement + 0.20 · recency) × channel affinity × watched demotion
+  ```
+
+  - **tier** — the hand-curated channel grade (S = 1.0 … R = 0.2)
+  - **engagement** — views relative to the channel's own median (log-scaled), so niche-channel hits outrank firehose filler
+  - **recency** — gentle decay with a high floor; ten-year-old gems are not buried, and brand-new uploads score highest
+  - **channel affinity** — channels you watch, finish or bookmark float up, capped at ×1.35, computed only from your browser's localStorage
+  - **watched demotion** — videos you already engaged with sink (×0.35) but stay visible; the Unwatched filter does the hard hiding
+- **tier weight** — the niche leads: R (channels discovered from the playlist) and ★ (the playlist itself) draw 3.2×, S draws 1.3×, A 1.15× — the polished tiers are sprinkled in, not in charge
+- **niche-echo boost** — every 4 title words shared with the R/★ vocabulary add up to ×1.8, so new uploads that sound like the niche surface fast
+- **the deal** — videos are drawn in ln(U)/weight order (weighted-random without replacement, Efraimidis–Spirakis) with a seed that is fresh on every page load; after the draw, a channel round-robin keeps firehose channels from clustering
+
+There are no sort options — the shuffle IS the feed.
 
 ## Live feed
 

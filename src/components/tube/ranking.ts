@@ -1,8 +1,10 @@
 import type { BookmarkEntry, Chan, HistEntry, ProgressEntry, Tier, Vid } from "./types";
+import { interleaveChannels } from "./utils";
 
 /**
- * The "Best" sort — a transparent, deterministic ranking that upgrades the
- * old newest-first default without turning the site into a black box.
+ * The feed engine.
+ *
+ * bestScore() is the transparent quality term every ordering builds on:
  *
  *   score = (0.45 · tier + 0.35 · engagement + 0.20 · recency)
  *           × channel affinity × watched demotion
@@ -10,28 +12,23 @@ import type { BookmarkEntry, Chan, HistEntry, ProgressEntry, Tier, Vid } from ".
  * Every term is explainable:
  *
  *  - tier: the hand-curated channel grade (S masterpieces score 1.0, R
- *    leftovers 0.2). The editorial backbone stays in charge — this is still
- *    a curated library, not a prediction machine.
+ *    leftovers 0.2).
  *  - engagement: view count relative to the channel's own median. A 200K-view
  *    video is a hit on a niche channel and a flop on a firehose one, so the
- *    baseline is per-channel rather than global (which would just surface
- *    the biggest channels' everything). Log-scaled: 8× the channel median
- *    ≈ 0.8, one-eighth ≈ 0.2, channel-typical ≈ 0.5.
- *  - recency: a gentle curve with a high floor. A "best of" catalog spans
- *    2006 → now and its ten-year-old gems must not be buried, so age only
- *    gently decays the score (10 years old ≈ 0.5, 20 ≈ 0.43, brand new = 1).
+ *    baseline is per-channel rather than global. Log-scaled: 8× the channel
+ *    median ≈ 0.8, one-eighth ≈ 0.2, channel-typical ≈ 0.5.
+ *  - recency: a gentle curve with a high floor. The catalog spans
+ *    2006 → now and its ten-year-old gems must not be buried (10 years old
+ *    ≈ 0.5, 20 ≈ 0.43, brand new = 1).
  *  - channel affinity (the one personal term): channels this browser has
  *    watched, finished or bookmarked float up — capped at ×1.35 so a binge
  *    can never flatten the curation. Built purely from localStorage history,
  *    progress and saves; nothing leaves the browser.
  *  - watched demotion: videos you already engaged with sink (×0.35) instead
- *    of disappearing — the hard "hide them" job stays with the Unwatched
- *    filter, the soft "show me new things" job lives here.
+ *    of disappearing.
  *
- * After scoring, the feed runs through the same channel round-robin as
- * Newest (see interleaveChannels), so firehose channels still can't cluster
- * at the top. All functions are pure and deterministic: same data + same
- * signals = same order, no dice.
+ * shuffleFeed() turns that score into the actual feed — see its doc below.
+ * similarTo() powers the watch page's "More like this" rail.
  */
 
 /** Hand-tier weight. ★ is the raw playlist pseudo-channel, same as R. */
@@ -178,9 +175,119 @@ export function bestScore(
   return base * boost * demote;
 }
 
+/** Draw weight per tier in the feed shuffle. R (channels discovered from
+    the niche playlist) and ★ (the playlist itself) are the point of this
+    site — they draw far harder than the polished S/A tiers, which still
+    land steadily but no longer own the top of the feed. */
+export const FEED_TIER_WEIGHT: Record<Tier, number> = {
+  S: 1.3,
+  A: 1.15,
+  B: 0.8,
+  C: 0.6,
+  D: 0.45,
+  R: 3.2,
+  "★": 3.2,
+};
+
+/** Niche-echo boost: every 4 title words shared with the R/★ vocabulary
+    add this much relative draw weight, capped at +×1.8 (→ ×2.8 total) so
+    one buzzword can't carry a video to the top on its own. */
+const NICHE_ECHO_PER_HIT = 0.45;
+const NICHE_ECHO_CAP = 1.8;
+
+/** mulberry32 — tiny seeded PRNG, so a seed fully determines the deal. */
+function mulberry32(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a |= 0;
+    a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/** A fresh feed seed — one per page load (so a refresh deals a new feed)
+    and one per dice press. Deliberately not stored in the URL: the shuffle
+    is a deal, not a setting. */
+export function newFeedSeed(): number {
+  return (Math.random() * 0x100000000) >>> 0;
+}
+
 /** Tokens the similar-content matcher compares: lowercase words ≥3 chars,
     minus a small stopword list. Titles are the only text signal the
-    dataset carries — no descriptions, no embeddings, nothing to fake. */
+    dataset carries — no descriptions, no embeddings, nothing to fake.
+    Cached per Vid object — titles never change mid-session and the feed
+    re-runs on every keystroke. */
+const tokCache = new WeakMap<Vid, string[]>();
+function tokensOf(v: Vid): string[] {
+  let t = tokCache.get(v);
+  if (!t) {
+    t = titleTokens(v.t);
+    tokCache.set(v, t);
+  }
+  return t;
+}
+
+/**
+ * The niche vocabulary: title tokens across every R-tier video and ★
+ * playlist row. This is what "videos like the R ones" means downstream —
+ * a video echoing these words draws harder in the feed shuffle.
+ */
+export function rCorpusTokens(videos: Vid[], channels: Chan[]): Set<string> {
+  const corpus = new Set<string>();
+  for (const v of videos) {
+    const tier = (channels[v.c]?.tier as Tier | undefined) ?? "R";
+    if (tier === "R" || tier === "★") for (const t of tokensOf(v)) corpus.add(t);
+  }
+  return corpus;
+}
+
+/**
+ * The feed: a seeded weighted shuffle, not a static ranking.
+ *
+ * Draw weight = bestScore × FEED_TIER_WEIGHT × niche-echo boost. Videos are
+ * ordered by ln(U)/weight — the Efraimidis–Spirakis trick, weighted-random
+ * sampling without replacement: heavier videos surface sooner, and the
+ * whole order re-deals with the seed. The seed is fresh on every page load,
+ * so a refresh deals a different feed; the dice button deals again. After
+ * the draw, the channel round-robin (interleaveChannels) still keeps
+ * firehose channels from clustering, and bestScore's watched demotion
+ * keeps the deal leaning unwatched.
+ */
+export function shuffleFeed(
+  videos: Vid[],
+  channels: Chan[],
+  medians: Map<number, number>,
+  personal: PersonalSignals,
+  now: number,
+  seed: number,
+  niche: Set<string>
+): Vid[] {
+  const rng = mulberry32(seed);
+  const weighted: { v: Vid; key: number }[] = [];
+  for (const v of videos) {
+    const quality = Math.max(bestScore(v, channels, medians, personal, now), 0.08);
+    const tier = (channels[v.c]?.tier as Tier | undefined) ?? "R";
+    const tw = FEED_TIER_WEIGHT[tier] ?? 1;
+    let hits = 0;
+    if (niche.size) for (const t of tokensOf(v)) if (niche.has(t)) hits++;
+    const echo = Math.min(NICHE_ECHO_CAP, hits * NICHE_ECHO_PER_HIT);
+    const w = quality * tw * (1 + echo);
+    weighted.push({ v, key: Math.log(Math.max(rng(), 1e-12)) / w });
+  }
+  weighted.sort((a, b) => b.key - a.key);
+  const keyById = new Map<string, number>(
+    weighted.map((x): [string, number] => [x.v.id, x.key])
+  );
+  return interleaveChannels(
+    weighted.map((x) => x.v),
+    (a, b) => (keyById.get(b.id) ?? 0) - (keyById.get(a.id) ?? 0)
+  );
+}
+
+/** Original token extractor — kept as the one place that regexes a title;
+    everything else goes through the per-video cache above. */
 const STOP_TOKENS = new Set([
   "the", "and", "for", "with", "this", "that", "from", "your", "you",
   "are", "was", "have", "has", "not", "but", "all", "can", "will", "who",
@@ -230,7 +337,7 @@ export function similarTo(
   for (const v of videos) {
     if (v.id === current.id || channelKeyOf(v) === ownKey) continue;
     const quality = bestScore(v, channels, medians, personal, now);
-    const toks = titleTokens(v.t);
+    const toks = tokensOf(v);
     let hits = 0;
     for (const t of toks) if (cur.has(t)) hits++;
     if (hits === 0) rest.push({ v, s: quality });

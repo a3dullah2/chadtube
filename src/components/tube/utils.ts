@@ -66,16 +66,16 @@ export function metaJoin(...parts: (string | undefined)[]): string {
 
 /**
  * Healthy-feed interleave: round-robin across channels so no single channel
- * can cluster at the top. Input must be newest-first (each channel's group
- * keeps that order). Each pass takes every channel's next-newest video and
- * re-sorts the pass by recency — the top of the feed shows at most one video
- * per channel, and a channel's 2nd video only appears after every other
- * channel's 1st has run. Playlist rows (★) are grouped by their real
- * uploader instead of the pseudo-channel.
+ * can cluster at the top. Input is the feed's own order — each channel's
+ * group keeps that relative order. Each pass takes every channel's next
+ * video and re-sorts the pass by `passCmp` — the top of the feed shows at
+ * most one video per channel, and a channel's 2nd video only appears after
+ * every other channel's 1st has run. Playlist rows (★) are grouped by
+ * their real uploader instead of the pseudo-channel.
  *
- * `passCmp` re-sorts each round: the default keeps every pass recency-ordered
- * (the Newest feed); the Best feed passes its score comparator instead, so
- * each round surfaces the highest-ranked remaining video per channel.
+ * The feed shuffle passes its draw-key comparator, so each round surfaces
+ * each channel's best-drawn remaining video; the default comparator keeps
+ * every pass recency-ordered.
  */
 export function interleaveChannels<T extends { c: number; up?: string; ts?: number; v: number }>(
   videos: T[],
@@ -122,22 +122,4 @@ export function fmtTimeAgo(ts: number): string {
   const h = Math.floor(m / 60);
   if (h < 24) return `${h}h ago`;
   return `${Math.floor(h / 24)}d ago`;
-}
-
-/** Deterministic seeded PRNG shuffle (mulberry32). */
-export function shuffleSeeded<T>(arr: T[], seed: number): T[] {
-  const out = [...arr];
-  let a = seed >>> 0;
-  const rand = () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(rand() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
 }
