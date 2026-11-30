@@ -121,8 +121,16 @@ export function TubeApp() {
   // button deals again without a reload. Never stored in the URL — the
   // shuffle is an action, not a setting.
   const [feedSeed, setFeedSeed] = useState(() => newFeedSeed());
+  // Grid scroll memory: openFromGrid stashes the offset it is about to leave
+  // and the restore effect below puts you back when you return — but only if
+  // the deal + filters still match (see feedIdentity). A fresh page load
+  // starts with a null ref: reloads always open at the top of the feed.
+  const homeScrollRef = useRef<{ y: number; id: string } | null>(null);
   const reshuffle = useCallback(() => {
     setFeedSeed(newFeedSeed());
+    // A new deal starts from the beginning — the old offset would point into
+    // a different line-up anyway.
+    window.scrollTo({ top: 0 });
   }, []);
   // Theater mode: edge-to-edge player on the watch page (YouTube-style).
   const [theater, setTheater] = useState(false);
@@ -169,6 +177,24 @@ export function TubeApp() {
     return () => {
       alive = false;
     };
+  }, []);
+
+  // Scroll discipline, part 1: a reload opens at the TOP of the feed. The
+  // browser's native scroll restoration would drop a reload back at the
+  // previous session's offset — meaningless here, because every load deals
+  // a different feed (see feedSeed). layout.tsx already flips
+  // scrollRestoration to "manual" before first paint; this mount-time pass
+  // re-asserts it in case that inline script was blocked, and resets any
+  // offset a stubborn embedded webview restored anyway.
+  useEffect(() => {
+    try {
+      if ("scrollRestoration" in window.history) {
+        window.history.scrollRestoration = "manual";
+      }
+    } catch {
+      /* engines that disallow history writes — nothing to do */
+    }
+    window.scrollTo(0, 0);
   }, []);
 
   // ---- Live feed overlay -------------------------------------------------
@@ -521,6 +547,15 @@ export function TubeApp() {
     [data]
   );
 
+  // Identity of the current feed deal + filters. Returning to a grid restores
+  // your scroll offset only while this string is unchanged — a dice re-deal
+  // (new seed) or edited filters genuinely change what "where I was" means.
+  // The length term also covers the core-shard → full-library swap happening
+  // underneath an open tab.
+  const feedIdentity = `${feedSeed}|${dq}|${chan ?? "-"}|${unwatchedOnly ? "uw" : "-"}|${
+    pkMode ? "pk" : "-"
+  }|${data?.videos.length ?? 0}`;
+
   const filtered = useMemo(() => {
     if (!data) return [];
     const ql = dq.trim().toLowerCase();
@@ -561,13 +596,17 @@ export function TubeApp() {
 
   const openFromGrid = useCallback(
     (v: Vid, list: Vid[]) => {
+      // Remember the offset this navigation leaves behind so Back (header
+      // arrow, browser Back) can put you back on it — the restore effect
+      // checks feedIdentity before trusting the memory.
+      homeScrollRef.current = { y: window.scrollY, id: feedIdentity };
       setQueue(buildQueue(v, list));
       setCurrent(v);
       setView("watch");
       pushHist(v.id);
       window.scrollTo({ top: 0 });
     },
-    [buildQueue, pushHist]
+    [buildQueue, pushHist, feedIdentity]
   );
 
   const openInQueue = useCallback(
@@ -658,6 +697,29 @@ export function TubeApp() {
       if (raf) cancelAnimationFrame(raf);
     };
   }, [view, syncScroll]);
+
+  // Scroll discipline, part 2: view switches land where they should.
+  // Entering watch/history/saved starts at the top; returning to a grid
+  // restores the offset you left — only while feedIdentity still matches,
+  // so a dice re-deal or an edited search honestly starts you at the top.
+  // On a fresh page load the memory is null, which is what makes every
+  // reload open at the start of the feed (part 1 + layout.tsx above).
+  useEffect(() => {
+    if (view !== "home") {
+      window.scrollTo(0, 0);
+      return;
+    }
+    const saved = homeScrollRef.current;
+    if (!saved || saved.id !== feedIdentity) return;
+    homeScrollRef.current = null;
+    // The windowed grid paints its full-height spacers in this same commit,
+    // so the document is already tall enough to receive the offset.
+    const raf = requestAnimationFrame(() => {
+      window.scrollTo(0, saved.y);
+      syncScroll();
+    });
+    return () => cancelAnimationFrame(raf);
+  }, [view, feedIdentity, syncScroll]);
 
   // Reactive subtitle: says what's actually on screen, not the same static
   // line for every filter combination.
