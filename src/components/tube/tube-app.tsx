@@ -260,7 +260,7 @@ export function TubeApp() {
           d = await boot;
         } else {
           const r = await fetch(
-            `/api/videos?v=4&shard=core${reloadTick ? `&retry=${reloadTick}` : ""}`
+            `/api/videos?v=5&shard=core${reloadTick ? `&retry=${reloadTick}` : ""}`
           );
           if (!r.ok) throw new Error("bad response");
           d = (await r.json()) as TubeData;
@@ -283,7 +283,7 @@ export function TubeApp() {
   const fetchFull = useCallback(() => {
     if (fetchFullRef.current) return;
     fetchFullRef.current = true;
-    fetch("/api/videos?v=4")
+    fetch("/api/videos?v=5")
       .then((r) => {
         if (!r.ok) throw new Error("bad response");
         return r.json() as Promise<TubeData>;
@@ -589,10 +589,38 @@ export function TubeApp() {
     );
   }, [data, dq, chan, pkMode, unwatchedOnly, watchedIds, medians, personal, feedSeed, niche]);
 
-  const applyFilter = useCallback(() => {
-    // Typing in search or changing filters should return to the grid
-    setView("home");
+  // ---- Grid virtualization: scroll tracking ------------------------------
+  // The grid renders a sliding window of rows (windowing) instead of
+  // appending every card the user scrolls past — the old infinite scroll
+  // ended a long "All" binge with ~31k live DOM nodes and a grinding page.
+  // Every row has the same fixed height (aspect-video thumb + clamped
+  // text), so two spacer divs stand in for the rows outside the window and
+  // the document height — and with it the scroll position — stays stable
+  // while the DOM stays at a few dozen cards.
+  // Declared before applyFilter/goHome, which snapshot it during the
+  // watch -> grid transition.
+  const syncScroll = useCallback(() => {
+    const y = window.scrollY;
+    const vh = window.innerHeight;
+    const vw = window.innerWidth;
+    setScrollState((s) => (s.y === y && s.vh === vh && s.vw === vw ? s : { y, vh, vw }));
   }, []);
+
+  const applyFilter = useCallback(() => {
+    // Typing in search or changing filters should return to the grid — and
+    // when that transition starts from the player it must run the same
+    // deterministic exit as the logo (see goHome): the first grid render
+    // computes its row window from the scroll snapshot, so a stale watch-era
+    // offset paints the viewport into an empty spacer zone (black screen)
+    // until the next scroll event corrects it.
+    if (view !== "home") {
+      window.scrollTo(0, 0);
+      syncScroll();
+      setCurrent(null);
+      pendingUrlRef.current = null;
+    }
+    setView("home");
+  }, [view, syncScroll]);
 
   const openFromGrid = useCallback(
     (v: Vid, list: Vid[]) => {
@@ -662,21 +690,6 @@ export function TubeApp() {
     });
   }, [pkMode, applyFilter, toast]);
 
-  // ---- Grid virtualization: scroll tracking ------------------------------
-  // The grid renders a sliding window of rows (windowing) instead of
-  // appending every card the user scrolls past — the old infinite scroll
-  // ended a long "All" binge with ~31k live DOM nodes and a grinding page.
-  // Every row has the same fixed height (aspect-video thumb + clamped
-  // text), so two spacer divs stand in for the rows outside the window and
-  // the document height — and with it the scroll position — stays stable
-  // while the DOM stays at a few dozen cards.
-  const syncScroll = useCallback(() => {
-    const y = window.scrollY;
-    const vh = window.innerHeight;
-    const vw = window.innerWidth;
-    setScrollState((s) => (s.y === y && s.vh === vh && s.vw === vw ? s : { y, vh, vw }));
-  }, []);
-
   // rAF-throttled scroll/resize tracking while the grid is on screen.
   useEffect(() => {
     if (view !== "home") return;
@@ -713,11 +726,24 @@ export function TubeApp() {
     if (!saved || saved.id !== feedIdentity) return;
     homeScrollRef.current = null;
     // The windowed grid paints its full-height spacers in this same commit,
-    // so the document is already tall enough to receive the offset.
-    const raf = requestAnimationFrame(() => {
+    // but the first paint can still race the measurement pass — and some
+    // embedded webviews scroll asynchronously. If the document is
+    // momentarily too short to receive the offset, a clamped scrollTo parks
+    // the viewport inside an unpainted spacer, so retry a few frames until
+    // the target offset is actually reachable.
+    let raf = 0;
+    let tries = 0;
+    const jump = () => {
       window.scrollTo(0, saved.y);
       syncScroll();
-    });
+      if (
+        ++tries < 12 &&
+        document.documentElement.scrollHeight < saved.y + window.innerHeight
+      ) {
+        raf = requestAnimationFrame(jump);
+      }
+    };
+    raf = requestAnimationFrame(jump);
     return () => cancelAnimationFrame(raf);
   }, [view, feedIdentity, syncScroll]);
 
@@ -732,8 +758,24 @@ export function TubeApp() {
   }, [chan, channels]);
 
   const goHome = useCallback(() => {
+    // Leaving the player (chad logo, header arrow, Escape, the player's own
+    // Back button) must land on a fully-painted feed. The scroll reset and
+    // the windowed-grid snapshot happen HERE, while the short watch page is
+    // still mounted — not in a post-render effect — so the very first home
+    // render computes its row window from the real (zero) offset. Resetting
+    // only in an effect let one render paint from a stale offset, which
+    // showed a black spacer void; on browsers where the correcting scroll
+    // event was missed it stayed black for good.
+    window.scrollTo(0, 0);
+    syncScroll();
+    // Drop the video immediately: the URL effect then writes a clean "/"
+    // on the first home render instead of straggling ?v= for a frame.
+    setCurrent(null);
+    // An unapplied deep link (?v= parked while the library was still
+    // loading) must never re-enter the player after an explicit exit.
+    pendingUrlRef.current = null;
     setView("home");
-  }, []);
+  }, [syncScroll]);
 
   // Back: the header arrow, one level up — watch, history and saved return
   // to the feed; on a grid a channel filter is the level below, so back
