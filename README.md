@@ -10,6 +10,7 @@ A personal video site built around curation instead of engagement bait: hand-tie
 - **345 curated channels / 30k+ videos** organized by topic, with a Tristan Hume-style quality grading (S / A / B / C / D / R / ★)
 - **Curated S-tier additions** — 12 hand-picked channels deepening the feed's existing themes (Veritasium, Practical Engineering, Real Engineering, The Efficient Engineer, Mark Rober, Wintergatan, colinfurze, SmarterEveryDay, Tom Stanton, Technology Connections, CuriousMarc, Usagi Electric), merged in at load time by `src/lib/extra-channels.ts` and fed live from YouTube RSS; every channel id verified against the channel's own feed before landing
 - **Shuffled niche feed, 60/40 mix** — a fresh weighted shuffle on every page load: the head of the feed is dealt exactly 60% R/★ and 40% new, the new half led by S-tier and niche-echoing titles; the header dice deals again on demand. See [The feed](#the-feed)
+- **Reloads open at the top** — the browser's native scroll restoration is disabled (`history.scrollRestoration = "manual"` before first paint), because a restored offset would land on a feed that has since been re-dealt. Returning from the player still puts you back where you were in the grid — as long as the deal and filters haven't changed
 - **Back button** — a header arrow appears whenever there is somewhere to go back (watch, history, saved, a filtered grid); real browser Back keeps working too since view state lives in the URL
 - **More like this** — the watch page recommends similar videos from *other* channels: title overlap first, the same feed score as tie-break
 - **Bookmarks** — hover any card (or long-press on touch) to save it; manage everything in the Saved view
@@ -60,6 +61,10 @@ The yt-dlp dataset is a snapshot; the live layer keeps the feed current without 
 ## Data pipeline
 
 Videos are collected with `yt-dlp` into `videos.json`, served through `/api/videos` with ETag + gzip (a small S & A "core" shard bootstraps the first paint; the full library swaps in behind it), and injected pre-hydration as `window.__chadtubeData`.
+
+## Quality tests
+
+`bun scripts/test-feed-engine.ts` runs the real feed engine (`src/components/tube/ranking.ts`) against the real library and asserts the promises the UI makes: the exact 60/40 head mix on every seed, fresh deals per seed, full no-duplicate coverage, the channel round-robin cap, the server-side Shorts filter, and that every "More like this" rail excludes the playing video's own channel. Browser-level checks (reload opens at the top of the feed, back restores grid position, dice re-deals) ride on the scroll discipline in `layout.tsx` + `tube-app.tsx`.
 
 ## Persistence
 
