@@ -177,3 +177,67 @@ export function bestScore(
   const demote = personal.watched.has(v.id) ? WATCHED_DEMOTE : 1;
   return base * boost * demote;
 }
+
+/** Tokens the similar-content matcher compares: lowercase words ≥3 chars,
+    minus a small stopword list. Titles are the only text signal the
+    dataset carries — no descriptions, no embeddings, nothing to fake. */
+const STOP_TOKENS = new Set([
+  "the", "and", "for", "with", "this", "that", "from", "your", "you",
+  "are", "was", "have", "has", "not", "but", "all", "can", "will", "who",
+  "its", "how", "why", "what", "when", "new", "part", "full", "official",
+  "video", "videos", "shorts", "episode",
+]);
+
+export function titleTokens(s: string): string[] {
+  const words = s.toLowerCase().match(/[a-z0-9][a-z0-9'+’-]{2,}/g) ?? [];
+  return words.filter((w) => !STOP_TOKENS.has(w));
+}
+
+/**
+ * "More like this" — similar content from OTHER channels for one video.
+ *
+ * Two transparent signals, ranked, no embeddings:
+ *
+ *  1. Title overlap (dominant): how many of the current video's tokens —
+ *     from its title plus its channel/uploader name — appear in the
+ *     candidate's title, as a fraction. One more matching token always
+ *     outranks any quality difference, so topical similarity leads.
+ *  2. Feed quality (tie-break): the same Best score as the feed, so among
+ *     equally-similar candidates the tier, engagement and recency math
+ *     decides.
+ *
+ * Same-channel rows are excluded — the Up-next queue already covers the
+ * video's own channel — and zero-overlap candidates backfill the tail in
+ * Best order so the rail is never empty on odd titles. Deterministic:
+ * same data + signals = same rail.
+ */
+export function similarTo(
+  current: Vid,
+  videos: Vid[],
+  channels: Chan[],
+  medians: Map<number, number>,
+  personal: PersonalSignals,
+  now: number,
+  limit = 12
+): Vid[] {
+  const ownKey = channelKeyOf(current);
+  const cur = new Set(
+    titleTokens(`${current.t} ${current.up || channels[current.c]?.n || ""}`)
+  );
+  if (!cur.size) return [];
+  const matched: { v: Vid; s: number }[] = [];
+  const rest: { v: Vid; s: number }[] = [];
+  for (const v of videos) {
+    if (v.id === current.id || channelKeyOf(v) === ownKey) continue;
+    const quality = bestScore(v, channels, medians, personal, now);
+    const toks = titleTokens(v.t);
+    let hits = 0;
+    for (const t of toks) if (cur.has(t)) hits++;
+    if (hits === 0) rest.push({ v, s: quality });
+    else matched.push({ v, s: (hits / cur.size) * 10 + quality });
+  }
+  const byScore = (a: { s: number }, b: { s: number }) => b.s - a.s;
+  matched.sort(byScore);
+  rest.sort(byScore);
+  return [...matched, ...rest].slice(0, limit).map((x) => x.v);
+}
