@@ -2,6 +2,7 @@
 
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import {
+  ArrowLeft,
   Bookmark,
   BookmarkCheck,
   Clock,
@@ -672,6 +673,17 @@ export function TubeApp() {
     setView("home");
   }, []);
 
+  // Back: the header arrow, one level up — watch, history and saved return
+  // to the feed; on a grid a channel filter is the level below, so back
+  // clears it instead. Real browser Back keeps working alongside this:
+  // view state lives in the URL (see the URL state sync above).
+  const goBack = useCallback(() => {
+    if (view !== "home") goHome();
+    else setChan(null);
+  }, [view, goHome]);
+  // The arrow only earns its place when there is somewhere to go back to.
+  const canGoBack = view !== "home" || chan !== null;
+
   // Leaving the watch view drops the current video, so the URL stops
   // carrying ?v= once you're back on a grid — reloading a grid URL stays a
   // grid instead of dropping you back into the last-played video.
@@ -822,6 +834,17 @@ export function TubeApp() {
       {/* Header */}
       <header className="sticky top-0 z-50 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80">
         <div className="flex h-14 items-center gap-2 px-3 sm:px-4">
+          {canGoBack && (
+            <Button
+              variant="ghost"
+              size="icon"
+              onClick={goBack}
+              aria-label="Back to the feed"
+              title="Back"
+            >
+              <ArrowLeft className="h-5 w-5" />
+            </Button>
+          )}
           <LogoTag className="m-0 flex items-center">
             <button
               className="flex items-center gap-2 text-lg font-bold tracking-tight"
