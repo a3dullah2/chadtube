@@ -14,8 +14,10 @@ import { getChannelRefs, getLibraryMaxTs } from "./library";
  * Best-score ranking, search, unwatched filtering, Pakistani mode.
  *
  * Duration is the one field RSS doesn't carry, so live rows show no
- * duration badge and sort last under "Longest" until the next harvest
- * bakes them into the snapshot with full metadata.
+ * duration badge until the next harvest bakes them into the snapshot
+ * with full metadata. Shorts can't be caught by duration here either —
+ * rows tagged #shorts are dropped, matching the snapshot-side filter in
+ * library.ts; the feed is long-form only.
  *
  * Caching is two-layered: an in-module result cache (15 min TTL, shared by
  * every invocation of the same server instance) under a CDN cache with
@@ -52,6 +54,9 @@ const CACHE_TTL_MS = 15 * 60_000;
     later becomes a live row; the client drops ids the snapshot already
     has, so the overlap costs a few rows and nothing else. */
 const OVERLAP_SECS = 7 * 86400;
+/** RSS carries no duration, so a hashtag is the only Shorts tell on live
+    rows — same rule as the snapshot-side filter in library.ts. */
+const SHORTS_TITLE = /#shorts/i;
 
 interface FeedEntry {
   id: string;
@@ -155,6 +160,7 @@ async function sweep(): Promise<SweepResult> {
         const isPlaylistRow = ch.tier === "★";
         for (const e of parseFeed(xml)) {
           if (e.ts <= since || seen.has(e.id)) continue;
+          if (SHORTS_TITLE.test(e.t)) continue;
           const c = idxByCid.get(ch.cid);
           if (c === undefined) continue;
           seen.add(e.id);

@@ -31,8 +31,8 @@ export interface TubeData {
 
 export type Tier = "S" | "A" | "B" | "C" | "D" | "R" | "★";
 
-/** "best" = ranked feed (see ranking.ts) — the default landing order. */
-export type SortMode = "best" | "newest" | "curated" | "views" | "longest" | "shuffle";
+/** The feed has exactly one order — the ranked feed in ranking.ts. There
+    are no sort modes. */
 
 export interface HistEntry {
   id: string;

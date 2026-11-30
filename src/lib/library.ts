@@ -18,6 +18,9 @@ import path from "path";
  *  3. The pre-gzipped file on disk went stale whenever videos.json changed
  *     without re-running the compress script (ETag/gzip mismatch hazard).
  *     We gzip the cleaned body in memory now, so it can never drift.
+ *  4. Shorts — YouTube's vertical ≤60s clips and anything tagged #shorts.
+ *     The feed is long-form only, so they are dropped once here (and in
+ *     live.ts for fresh RSS rows) instead of at every render.
  *
  * On top of the cleaned full library, the same parse also serves a
  * "curated core" shard: S & A tier videos only (~2k of ~31k) with the full
@@ -30,6 +33,16 @@ import path from "path";
  */
 
 const RAW_PATH = path.join(process.cwd(), "src/data/videos.json");
+
+/**
+ * Shorts filter: anything tagged #shorts, or at most 60 seconds long when
+ * the duration is known (YouTube's classic Shorts threshold). Unknown or
+ * zero durations can't call a row a short — only the hashtag can.
+ */
+function isShort(t: unknown, d: unknown): boolean {
+  if (typeof t === "string" && /#shorts/i.test(t)) return true;
+  return typeof d === "number" && d > 0 && d <= 60;
+}
 
 interface VideoMeta {
   title: string;
@@ -78,11 +91,13 @@ async function entry(): Promise<CacheEntry> {
     videos?: Record<string, unknown>[];
   };
 
-  // Videos: dedupe by id, drop records without one.
+  // Videos: dedupe by id, drop records without one, drop Shorts.
   const seen = new Set<string>();
   const videos = (raw.videos ?? []).filter((v) => {
     const id = v?.id;
-    return typeof id === "string" && id.length > 0 && !seen.has(id) && !!seen.add(id);
+    if (typeof id !== "string" || id.length === 0 || seen.has(id)) return false;
+    seen.add(id);
+    return !isShort(v.t, v.d);
   });
 
   // Channel names for OG tags: playlist videos carry their real uploader.
