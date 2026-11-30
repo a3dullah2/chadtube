@@ -53,6 +53,20 @@ export default function RootLayout({
         className={`${geistSans.variable} ${geistMono.variable} antialiased bg-background text-foreground`}
       >
         {/*
+          Scroll discipline: the browser's native scroll restoration must not
+          drop a reload back at the previous session's offset — every page
+          load deals a fresh feed, so a restored offset lands on different
+          videos. Flipping scrollRestoration to "manual" before first paint
+          kills the restore; TubeApp's mount pass re-asserts it and resets
+          any offset a stubborn embedded webview restored anyway.
+        */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html:
+              'try{if("scrollRestoration" in history)history.scrollRestoration="manual"}catch(e){}',
+          }}
+        />
+        {/*
           Bootstrap: start the library fetch during HTML parsing, long before
           React hydrates. TubeApp awaits this promise instead of launching a
           fresh request, so the payload downloads in parallel with the
