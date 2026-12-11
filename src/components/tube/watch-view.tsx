@@ -123,13 +123,15 @@ export function WatchView({
     videoId: video.id,
     autoplay: true,
     start: startAt,
+    captions,
     onReady: () => {
       const p = playerRef.current;
       if (!p) return;
       try {
-        if (typeof p.getVolume === "function") setVolume(p.getVolume());
-        if (typeof p.isMuted === "function") setMuted(p.isMuted());
-        if (typeof p.getPlaybackRate === "function") setSpeed(p.getPlaybackRate());
+        // Re-apply user's chosen volume, mute, and speed after a CC remount.
+        if (muted) p.mute?.();
+        else p.setVolume?.(volume);
+        if (speed !== 1) p.setPlaybackRate?.(speed);
         const d = typeof p.getDuration === "function" ? p.getDuration() : 0;
         if (d > 0) setDur(d);
       } catch {
@@ -337,20 +339,8 @@ export function WatchView({
   );
 
   const toggleCaptions = useCallback(() => {
-    const p = playerRef.current;
-    const nextOn = !captions;
-    setCaptions(nextOn);
-    try {
-      if (nextOn) {
-        p?.loadModule?.("captions");
-        p?.setOption?.("captions", "track", { languageCode: "en" });
-      } else {
-        p?.unloadModule?.("captions");
-      }
-    } catch {
-      /* noop */
-    }
-  }, [captions, playerRef]);
+    setCaptions((prev) => !prev);
+  }, []);
 
   const toggleFullscreen = useCallback(() => {
     const el = playerBoxRef.current;

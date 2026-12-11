@@ -37,6 +37,10 @@ export interface PlayerOpts {
   autoplay?: boolean;
   /** Resume position in seconds (mapped to the standard `start` playerVar). */
   start?: number;
+  /** Force captions on via `cc_load_policy: 1`. Changing this remounts the
+      embed at the current timestamp since YouTube's IFrame API ignores
+      runtime `loadModule("captions")` calls on nocookie embeds. */
+  captions?: boolean;
   onReady?: () => void;
   onEnd?: () => void;
   onState?: (state: number) => void;
@@ -57,6 +61,9 @@ export function useYTPlayer(opts: PlayerOpts) {
     cbRef.current = opts;
   });
 
+  // Preserve current playback position & state across captions remounts.
+  const resumeStateRef = useRef<{ time?: number; playing?: boolean } | null>(null);
+
   useEffect(() => {
     let cancelled = false;
     let player: any = null;
@@ -67,6 +74,17 @@ export function useYTPlayer(opts: PlayerOpts) {
     mount.style.width = "100%";
     mount.style.height = "100%";
     host.appendChild(mount);
+
+    const saved = resumeStateRef.current;
+    resumeStateRef.current = null;
+    const startSec =
+      saved?.time !== undefined
+        ? Math.floor(saved.time)
+        : cbRef.current.start
+          ? Math.floor(cbRef.current.start)
+          : undefined;
+    const shouldAutoplay =
+      saved?.playing !== undefined ? saved.playing : Boolean(cbRef.current.autoplay);
 
     loadYTApi().then((YT) => {
       if (cancelled || !YT) return;
@@ -81,7 +99,7 @@ export function useYTPlayer(opts: PlayerOpts) {
         // in the sidebar away from the video frame.
         host: "https://www.youtube-nocookie.com",
         playerVars: {
-          autoplay: cbRef.current.autoplay ? 1 : 0,
+          autoplay: shouldAutoplay ? 1 : 0,
           controls: 0,
           disablekb: 1,
           fs: 0,
@@ -89,9 +107,10 @@ export function useYTPlayer(opts: PlayerOpts) {
           modestbranding: 1,
           rel: 0,
           playsinline: 1,
-          ...(cbRef.current.start
-            ? { start: Math.floor(cbRef.current.start) }
-            : {}),
+          ...(cbRef.current.captions
+            ? { cc_load_policy: 1, cc_lang_pref: "en" }
+            : { cc_load_policy: 0 }),
+          ...(startSec ? { start: startSec } : {}),
         },
         events: {
           onReady: () => {
@@ -123,6 +142,19 @@ export function useYTPlayer(opts: PlayerOpts) {
 
     return () => {
       cancelled = true;
+      // Snapshot current playback position before tearing down (e.g. for a
+      // captions toggle remount) so playback resumes seamlessly.
+      if (player) {
+        try {
+          const t = typeof player.getCurrentTime === "function" ? player.getCurrentTime() : undefined;
+          const st = typeof player.getPlayerState === "function" ? player.getPlayerState() : -1;
+          if (typeof t === "number" && isFinite(t) && t > 0) {
+            resumeStateRef.current = { time: t, playing: st === 1 || st === 3 };
+          }
+        } catch {
+          /* noop */
+        }
+      }
       readyRef.current = false;
       loadedIdRef.current = null;
       try {
@@ -133,7 +165,7 @@ export function useYTPlayer(opts: PlayerOpts) {
       playerRef.current = null;
       host.innerHTML = "";
     };
-  }, []);
+  }, [opts.captions]);
 
   // Swap videos without remounting the player, preserving resume startSeconds.
   const vidRef = useRef(opts.videoId);
