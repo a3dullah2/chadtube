@@ -426,12 +426,18 @@ export function WatchView({
       if (e.key === " " || e.key === "k" || e.key === "K") {
         e.preventDefault();
         k.togglePlay();
-      } else if (e.key === "j" || e.key === "J") {
+      } else if (e.key === "j" || e.key === "J" || (e.key === "ArrowLeft" && !e.shiftKey)) {
         e.preventDefault();
         k.skipBy(-10);
-      } else if (e.key === "l" || e.key === "L") {
+      } else if (e.key === "l" || e.key === "L" || (e.key === "ArrowRight" && !e.shiftKey)) {
         e.preventDefault();
         k.skipBy(10);
+      } else if (e.key === "ArrowRight" && e.shiftKey && k.next) {
+        e.preventDefault();
+        k.onSelect(k.next);
+      } else if (e.key === "ArrowLeft" && e.shiftKey && k.prev) {
+        e.preventDefault();
+        k.onSelect(k.prev);
       } else if (e.key === "m" || e.key === "M") {
         e.preventDefault();
         k.toggleMute();
@@ -440,12 +446,6 @@ export function WatchView({
         k.toggleFullscreen();
       } else if (e.key === "t" || e.key === "T") {
         k.onTheaterChange(!k.theater);
-      } else if (e.key === "ArrowRight" && k.next) {
-        e.preventDefault();
-        k.onSelect(k.next);
-      } else if (e.key === "ArrowLeft" && k.prev) {
-        e.preventDefault();
-        k.onSelect(k.prev);
       } else if (e.key === "Escape" && !document.fullscreenElement) {
         e.preventDefault();
         k.onBack();
@@ -724,27 +724,48 @@ export function WatchView({
                 />
               </div>
 
-              {/* Minimal player bar: ONLY Play/Pause + scrubbable progress bar + time */}
+              {/* Minimal player bar: -10s / Play-Pause / +10s + scrubbable progress bar + time */}
               <div
                 className={cn(
-                  "z-20 flex items-center gap-3 bg-zinc-950/95 px-3 py-2 text-white transition-opacity duration-200",
+                  "z-20 flex items-center gap-2 bg-zinc-950/95 px-3 py-2 text-white transition-opacity duration-200",
                   isFullscreen &&
                     "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/70 to-transparent px-5 pb-4 pt-8",
                   isFullscreen && playing && !fsBarVisible && "pointer-events-none opacity-0"
                 )}
               >
-                <button
-                  type="button"
-                  onClick={togglePlay}
-                  aria-label={playing ? "Pause" : "Play"}
-                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white"
-                >
-                  {playing ? (
-                    <Pause className="h-4 w-4 fill-current" />
-                  ) : (
-                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
-                  )}
-                </button>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  <button
+                    type="button"
+                    onClick={() => skipBy(-10)}
+                    aria-label="Back 10 seconds"
+                    title="Back 10s (← / j)"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <RotateCcw className="h-4 w-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={togglePlay}
+                    aria-label={playing ? "Pause" : "Play"}
+                    title={playing ? "Pause (Space)" : "Play (Space)"}
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-white/95 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    {playing ? (
+                      <Pause className="h-4 w-4 fill-current" />
+                    ) : (
+                      <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => skipBy(10)}
+                    aria-label="Forward 10 seconds"
+                    title="Forward 10s (→ / l)"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-white/80 transition-colors hover:bg-white/10 hover:text-white"
+                  >
+                    <RotateCw className="h-4 w-4" />
+                  </button>
+                </div>
 
                 <div
                   ref={barRef}
@@ -760,10 +781,12 @@ export function WatchView({
                   onKeyDown={(e) => {
                     if (e.key === "ArrowLeft") {
                       e.preventDefault();
-                      skipBy(-5);
+                      e.stopPropagation();
+                      skipBy(-10);
                     } else if (e.key === "ArrowRight") {
                       e.preventDefault();
-                      skipBy(5);
+                      e.stopPropagation();
+                      skipBy(10);
                     }
                   }}
                   className="group relative flex h-6 flex-1 cursor-pointer items-center touch-none select-none"
