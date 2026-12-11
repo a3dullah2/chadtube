@@ -578,14 +578,18 @@ export function WatchView({
       {/* Secondary options */}
       <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3">
         <Button
-          variant={captions ? "secondary" : "outline"}
+          variant="outline"
           size="sm"
           onClick={toggleCaptions}
           aria-pressed={captions}
-          title="Toggle captions"
-          className="h-7 gap-1.5 px-2.5 text-xs"
+          title={captions ? "Turn captions off" : "Turn captions on"}
+          className={cn(
+            "h-7 gap-1.5 px-2.5 text-xs",
+            captions &&
+              "border-[#e5484d] bg-[#e5484d]/15 text-[#e5484d] hover:bg-[#e5484d]/25 hover:text-[#e5484d]"
+          )}
         >
-          <Subtitles className="h-3.5 w-3.5" /> CC
+          <Subtitles className="h-3.5 w-3.5" /> {captions ? "CC On" : "CC"}
         </Button>
         <Button
           variant="outline"
@@ -602,12 +606,16 @@ export function WatchView({
           Full
         </Button>
         <Button
-          variant={theater ? "secondary" : "outline"}
+          variant="outline"
           size="sm"
           onClick={() => onTheaterChange(!theater)}
           aria-pressed={theater}
           title="Theater mode (t)"
-          className="h-7 gap-1.5 px-2.5 text-xs"
+          className={cn(
+            "h-7 gap-1.5 px-2.5 text-xs",
+            theater &&
+              "border-[#e5484d] bg-[#e5484d]/15 text-[#e5484d] hover:bg-[#e5484d]/25 hover:text-[#e5484d]"
+          )}
         >
           <RectangleHorizontal className="h-3.5 w-3.5" /> Theater
         </Button>
@@ -691,11 +699,17 @@ export function WatchView({
                     inside the overflow-hidden 16:9 frame: YouTube centers 16:9
                     video with zero crop while pinning its top title bar and
                     bottom "More videos" / link / YouTube overlay outside the
-                    visible box (on start, pause, and resume). */}
+                    visible box. When captions are ON and playing, drop back to
+                    exact 100% height so YouTube's bottom-anchored subtitles
+                    aren't clipped out of view (and re-clip on pause). */}
                 <div
                   ref={hostRef}
                   className="pointer-events-none absolute inset-x-0 z-0"
-                  style={{ top: "-140px", height: "calc(100% + 280px)" }}
+                  style={
+                    captions
+                      ? { top: 0, height: "100%" }
+                      : { top: "-140px", height: "calc(100% + 280px)" }
+                  }
                 />
                 {/* Pure transparent click shield — no veil, no YouTube hover
                     chrome; single click toggles play/pause, double click
