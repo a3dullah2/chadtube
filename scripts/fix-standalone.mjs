@@ -37,7 +37,9 @@ function findServerJs(dir) {
   return out;
 }
 
-const candidates = findServerJs(standaloneDir).filter((p) => !p.includes("node_modules/"));
+const candidates = findServerJs(standaloneDir).filter(
+  (p) => !p.split(/[\\/]/).includes("node_modules")
+);
 if (!candidates.length) {
   console.error("[fix-standalone] no server.js found under .next/standalone — nothing to fix");
   process.exit(1);

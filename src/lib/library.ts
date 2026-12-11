@@ -145,6 +145,8 @@ async function entry(): Promise<CacheEntry> {
 
 /** Minimal channel facts the live feed needs to address YouTube's RSS. */
 export interface ChannelRef {
+  /** Exact index in `data.channels` so live rows never drift if a channel lacks a cid. */
+  idx: number;
   n: string;
   tier: string;
   /** YouTube channel id (UC…) or playlist id (PL…, the ★ pseudo-channel). */
@@ -172,6 +174,7 @@ export async function getChannelRefs(): Promise<ChannelRef[]> {
     const cid = typeof c.cid === "string" ? c.cid : "";
     if (cid) {
       out.push({
+        idx: i,
         n: typeof c.n === "string" ? c.n : "",
         tier: typeof c.tier === "string" ? c.tier : "R",
         cid,

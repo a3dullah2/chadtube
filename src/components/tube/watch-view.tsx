@@ -1,12 +1,22 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowLeft,
   Bookmark,
   BookmarkCheck,
+  ExternalLink,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
   RectangleHorizontal,
+  RotateCcw,
+  RotateCw,
   SkipForward,
+  Subtitles,
+  Volume2,
+  VolumeX,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -16,6 +26,19 @@ import { cn } from "@/lib/utils";
 import { useYTPlayer } from "./use-yt";
 import { chanName, fmtAge, fmtDur, fmtViews, metaJoin, TIER_COLORS, thumbUrl } from "./utils";
 import type { Chan, Tier, Vid } from "./types";
+
+const SPEEDS = [0.75, 1, 1.25, 1.5, 2] as const;
+
+function fmtClock(sec: number): string {
+  if (!isFinite(sec) || sec <= 0) return "0:00";
+  const s = Math.floor(sec);
+  const h = Math.floor(s / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  const r = s % 60;
+  return h
+    ? `${h}:${String(m).padStart(2, "0")}:${String(r).padStart(2, "0")}`
+    : `${m}:${String(r).padStart(2, "0")}`;
+}
 
 interface WatchViewProps {
   video: Vid;
@@ -58,18 +81,31 @@ export function WatchView({
   onOpenSimilar,
 }: WatchViewProps) {
   const idx = queue.findIndex((v) => v.id === video.id);
-  // Next wraps around a multi-video queue (playlist loop), but a 1-video
-  // queue has no meaningful "next" — pointing it at the current video would
-  // make the Next button replay itself and autoplay loop it forever.
   const next =
     queue.length > 1 ? (queue[(idx + 1) % queue.length] ?? null) : null;
   const prev = idx > 0 ? (queue[idx - 1] ?? null) : null;
   const chan = channels[video.c];
   const upNext = idx >= 0 ? queue.slice(idx + 1, idx + 26) : queue.slice(0, 25);
+
+  const playerBoxRef = useRef<HTMLDivElement | null>(null);
+  const barRef = useRef<HTMLDivElement | null>(null);
   const endRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  // Watch-progress sampling. The YouTube IFrame API has no "on position
-  // change" event, so poll getCurrentTime()/getDuration() every 5s and once
-  // more on unmount — the freshest sample always lands in localStorage.
+  const hideBarTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  // Playback UI state — kept local to WatchView so 250ms progress updates
+  // never re-render the rest of the app.
+  const [playing, setPlaying] = useState(false);
+  const [pos, setPos] = useState(startAt ?? 0);
+  const [dur, setDur] = useState(video.d || 0);
+  const [buffered, setBuffered] = useState(0);
+  const [volume, setVolume] = useState(100);
+  const [muted, setMuted] = useState(false);
+  const [speed, setSpeed] = useState<number>(1);
+  const [captions, setCaptions] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fsBarVisible, setFsBarVisible] = useState(true);
+  const [seeking, setSeeking] = useState(false);
+
   const lastRef = useRef<{ pos: number; dur: number }>({ pos: 0, dur: 0 });
   const onProgressRef = useRef(onProgress);
   useEffect(() => {
@@ -83,42 +119,102 @@ export function WatchView({
     }
   };
 
-  // The player is a plain, standard YouTube embed. YouTube renders its own
-  // native controls — progress bar, play/pause, volume, settings, fullscreen
-  // — inside its iframe; this app draws nothing on top of it. The IFrame API
-  // stays connected for two jobs: advancing Autoplay when a video ends, and
-  // sampling getCurrentTime() so watch progress survives reloads.
   const { hostRef, playerRef } = useYTPlayer({
     videoId: video.id,
     autoplay: true,
     start: startAt,
+    onReady: () => {
+      const p = playerRef.current;
+      if (!p) return;
+      try {
+        if (typeof p.getVolume === "function") setVolume(p.getVolume());
+        if (typeof p.isMuted === "function") setMuted(p.isMuted());
+        if (typeof p.getPlaybackRate === "function") setSpeed(p.getPlaybackRate());
+        const d = typeof p.getDuration === "function" ? p.getDuration() : 0;
+        if (d > 0) setDur(d);
+      } catch {
+        /* player initializing */
+      }
+    },
+    onState: (state) => {
+      // YT.PlayerState: 1 = PLAYING, 2 = PAUSED, 3 = BUFFERING, 0 = ENDED
+      setPlaying(state === 1 || state === 3);
+      const p = playerRef.current;
+      if (p && typeof p.getDuration === "function") {
+        try {
+          const d = p.getDuration();
+          if (d > 0) setDur(d);
+          const t = p.getCurrentTime();
+          if (isFinite(t) && t >= 0) setPos(t);
+        } catch {
+          /* noop */
+        }
+      }
+    },
     onEnd: () => {
+      setPlaying(false);
       clearEnd();
-      // A completed video is stored at 100% — progressRatio() then treats it
-      // as finished, so its card stops showing a resume bar.
-      const dur = lastRef.current.dur;
-      if (dur > 0) onProgressRef.current(video.id, dur, dur);
+      const d = lastRef.current.dur || dur;
+      if (d > 0) {
+        setPos(d);
+        onProgressRef.current(video.id, d, d);
+      }
       if (autoplay && next) {
         endRef.current = setTimeout(() => onSelect(next), 2000);
       }
     },
   });
 
-  // Watch-progress sampling: runs the 5s poll; refs used by the player
-  // callbacks above are declared just before it.
+  // Reset local clock state ONLY when switching to a different video.
+  // Do NOT depend on `startAt`: TubeApp recomputes `startAt` from saved
+  // progress every 5 seconds while playing.
+  const startAtRef = useRef(startAt);
+  startAtRef.current = startAt;
+  const videoDurRef = useRef(video.d);
+  videoDurRef.current = video.d;
+  useEffect(() => {
+    clearEnd();
+    setPlaying(false);
+    setPos(startAtRef.current ?? 0);
+    setDur(videoDurRef.current || 0);
+    setBuffered(0);
+    setCaptions(false);
+  }, [video.id]);
+
+  // Smooth 250ms progress bar poll while mounted (skipped while dragging).
+  useEffect(() => {
+    const iv = setInterval(() => {
+      if (seeking) return;
+      const p = playerRef.current;
+      if (!p || typeof p.getCurrentTime !== "function") return;
+      try {
+        const t = p.getCurrentTime();
+        const d = p.getDuration();
+        if (isFinite(t) && t >= 0) setPos(t);
+        if (isFinite(d) && d > 0) setDur(d);
+        if (typeof p.getVideoLoadedFraction === "function") {
+          const frac = p.getVideoLoadedFraction();
+          if (isFinite(frac) && frac >= 0) setBuffered(Math.min(1, frac));
+        }
+      } catch {
+        /* player not ready yet */
+      }
+    }, 250);
+    return () => clearInterval(iv);
+  }, [seeking, playerRef]);
+
+  // Watch-progress persistence (5s poll + unmount).
   useEffect(() => {
     lastRef.current = { pos: 0, dur: 0 };
     const sample = () => {
       const p = playerRef.current;
       if (!p || typeof p.getCurrentTime !== "function") return;
       try {
-        const pos = p.getCurrentTime();
-        const dur = p.getDuration();
-        // pos 0 = playback never started (autoplay blocked, still buffering)
-        // — nothing to resume, don't record it.
-        if (!dur || !isFinite(pos) || pos <= 0) return;
-        lastRef.current = { pos, dur };
-        onProgressRef.current(video.id, pos, dur);
+        const curPos = p.getCurrentTime();
+        const curDur = p.getDuration();
+        if (!curDur || !isFinite(curPos) || curPos <= 0) return;
+        lastRef.current = { pos: curPos, dur: curDur };
+        onProgressRef.current(video.id, curPos, curDur);
       } catch {
         /* player not ready yet */
       }
@@ -126,24 +222,210 @@ export function WatchView({
     const iv = setInterval(sample, 5000);
     return () => {
       clearInterval(iv);
-      const { pos, dur } = lastRef.current;
-      if (dur > 0 && pos > 0) onProgressRef.current(video.id, pos, dur);
+      const { pos: curPos, dur: curDur } = lastRef.current;
+      if (curDur > 0 && curPos > 0) onProgressRef.current(video.id, curPos, curDur);
     };
-  }, [video.id]);
+  }, [video.id, playerRef]);
 
-  // A pending auto-advance belongs to the video that just ended — navigating
-  // to any other video must cancel it instead of hijacking the navigation.
+  // Track browser fullscreen state.
   useEffect(() => {
-    clearEnd();
-  }, [video.id]);
+    const onFsChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+      setFsBarVisible(true);
+    };
+    document.addEventListener("fullscreenchange", onFsChange);
+    return () => document.removeEventListener("fullscreenchange", onFsChange);
+  }, []);
 
-  // TV-style keyboard: Escape leaves the player, ←/→ walk the queue, t flips
-  // theater. Ignored while typing in an input and when modifiers are held;
-  // keys pressed inside the YouTube iframe never reach this handler (its
-  // document consumes them), which keeps YouTube's own shortcuts working.
-  const keysRef = useRef({ next, prev, theater, onBack, onSelect, onTheaterChange });
+  // Player imperative controls.
+  const togglePlay = useCallback(() => {
+    const p = playerRef.current;
+    if (!p) return;
+    try {
+      const state = typeof p.getPlayerState === "function" ? p.getPlayerState() : -1;
+      if (state === 1 || state === 3) {
+        setPlaying(false);
+        p.pauseVideo?.();
+      } else {
+        setPlaying(true);
+        p.playVideo?.();
+      }
+    } catch {
+      /* noop */
+    }
+  }, [playerRef]);
+
+  const seekTo = useCallback(
+    (seconds: number) => {
+      const p = playerRef.current;
+      const clamped = Math.max(0, dur > 0 ? Math.min(dur, seconds) : Math.max(0, seconds));
+      setPos(clamped);
+      try {
+        p?.seekTo?.(clamped, true);
+      } catch {
+        /* noop */
+      }
+    },
+    [dur, playerRef]
+  );
+
+  const skipBy = useCallback(
+    (delta: number) => {
+      const p = playerRef.current;
+      let cur = pos;
+      try {
+        const t = p?.getCurrentTime?.();
+        if (typeof t === "number" && isFinite(t)) cur = t;
+      } catch {
+        /* noop */
+      }
+      seekTo(cur + delta);
+    },
+    [pos, seekTo, playerRef]
+  );
+
+  const changeVolume = useCallback(
+    (v: number) => {
+      const clamped = Math.max(0, Math.min(100, Math.round(v)));
+      setVolume(clamped);
+      const p = playerRef.current;
+      try {
+        p?.setVolume?.(clamped);
+        if (clamped === 0) {
+          p?.mute?.();
+          setMuted(true);
+        } else if (muted) {
+          p?.unMute?.();
+          setMuted(false);
+        }
+      } catch {
+        /* noop */
+      }
+    },
+    [muted, playerRef]
+  );
+
+  const toggleMute = useCallback(() => {
+    const p = playerRef.current;
+    try {
+      if (muted) {
+        p?.unMute?.();
+        if (volume === 0) {
+          p?.setVolume?.(50);
+          setVolume(50);
+        }
+        setMuted(false);
+      } else {
+        p?.mute?.();
+        setMuted(true);
+      }
+    } catch {
+      /* noop */
+    }
+  }, [muted, volume, playerRef]);
+
+  const changeSpeed = useCallback(
+    (rate: number) => {
+      setSpeed(rate);
+      try {
+        playerRef.current?.setPlaybackRate?.(rate);
+      } catch {
+        /* noop */
+      }
+    },
+    [playerRef]
+  );
+
+  const toggleCaptions = useCallback(() => {
+    const p = playerRef.current;
+    const nextOn = !captions;
+    setCaptions(nextOn);
+    try {
+      if (nextOn) {
+        p?.loadModule?.("captions");
+        p?.setOption?.("captions", "track", { languageCode: "en" });
+      } else {
+        p?.unloadModule?.("captions");
+      }
+    } catch {
+      /* noop */
+    }
+  }, [captions, playerRef]);
+
+  const toggleFullscreen = useCallback(() => {
+    const el = playerBoxRef.current;
+    if (!el) return;
+    if (document.fullscreenElement) {
+      document.exitFullscreen?.().catch(() => {});
+    } else {
+      el.requestFullscreen?.().catch(() => {});
+    }
+  }, []);
+
+  // Pointer scrubbing on the minimal progress bar.
+  const ratioFromClientX = (clientX: number) => {
+    const el = barRef.current;
+    if (!el) return 0;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return 0;
+    return Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  };
+
+  const onBarPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dur <= 0) return;
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setSeeking(true);
+    const nextPos = ratioFromClientX(e.clientX) * dur;
+    setPos(nextPos);
+  };
+
+  const onBarPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!seeking || dur <= 0) return;
+    setPos(ratioFromClientX(e.clientX) * dur);
+  };
+
+  const onBarPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!seeking) return;
+    setSeeking(false);
+    if (dur > 0) seekTo(ratioFromClientX(e.clientX) * dur);
+  };
+
+  // Auto-hide the floating bar in fullscreen after 2.5s of mouse inactivity.
+  const bumpFsBar = () => {
+    if (!isFullscreen) return;
+    setFsBarVisible(true);
+    if (hideBarTimerRef.current) clearTimeout(hideBarTimerRef.current);
+    hideBarTimerRef.current = setTimeout(() => {
+      if (playing) setFsBarVisible(false);
+    }, 2500);
+  };
+
+  // Keyboard shortcuts (disablekb: 1 means our handler owns all playback keys).
+  const keysRef = useRef({
+    next,
+    prev,
+    theater,
+    onBack,
+    onSelect,
+    onTheaterChange,
+    togglePlay,
+    skipBy,
+    toggleMute,
+    toggleFullscreen,
+  });
   useEffect(() => {
-    keysRef.current = { next, prev, theater, onBack, onSelect, onTheaterChange };
+    keysRef.current = {
+      next,
+      prev,
+      theater,
+      onBack,
+      onSelect,
+      onTheaterChange,
+      togglePlay,
+      skipBy,
+      toggleMute,
+      toggleFullscreen,
+    };
   });
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -151,17 +433,32 @@ export function WatchView({
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       const k = keysRef.current;
-      if (e.key === "Escape") {
+      if (e.key === " " || e.key === "k" || e.key === "K") {
         e.preventDefault();
-        k.onBack();
+        k.togglePlay();
+      } else if (e.key === "j" || e.key === "J") {
+        e.preventDefault();
+        k.skipBy(-10);
+      } else if (e.key === "l" || e.key === "L") {
+        e.preventDefault();
+        k.skipBy(10);
+      } else if (e.key === "m" || e.key === "M") {
+        e.preventDefault();
+        k.toggleMute();
+      } else if (e.key === "f" || e.key === "F") {
+        e.preventDefault();
+        k.toggleFullscreen();
+      } else if (e.key === "t" || e.key === "T") {
+        k.onTheaterChange(!k.theater);
       } else if (e.key === "ArrowRight" && k.next) {
         e.preventDefault();
         k.onSelect(k.next);
       } else if (e.key === "ArrowLeft" && k.prev) {
         e.preventDefault();
         k.onSelect(k.prev);
-      } else if (e.key === "t" || e.key === "T") {
-        k.onTheaterChange(!k.theater);
+      } else if (e.key === "Escape" && !document.fullscreenElement) {
+        e.preventDefault();
+        k.onBack();
       }
     };
     window.addEventListener("keydown", onKey);
@@ -171,13 +468,192 @@ export function WatchView({
   useEffect(
     () => () => {
       if (endRef.current) clearTimeout(endRef.current);
+      if (hideBarTimerRef.current) clearTimeout(hideBarTimerRef.current);
     },
     []
   );
 
+  const pct = dur > 0 ? Math.max(0, Math.min(100, (pos / dur) * 100)) : 0;
+  const bufPct = Math.max(pct, Math.min(100, buffered * 100));
+
+  /** Sidebar controls panel — keeps volume, speed, CC, fullscreen, theater,
+      save, autoplay, and seek buttons completely away from the video frame. */
+  const controlsPanel = (
+    <div className="rounded-xl border bg-card/60 p-3.5">
+      <div className="mb-3 flex items-center justify-between">
+        <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+          Controls
+        </span>
+        <a
+          href={`https://www.youtube.com/watch?v=${encodeURIComponent(video.id)}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+          title="Open on YouTube"
+        >
+          YouTube <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
+
+      {/* Transport row */}
+      <div className="flex items-center gap-1.5">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => skipBy(-10)}
+          title="Back 10s (j)"
+          className="h-8 flex-1 gap-1 px-2 text-xs"
+        >
+          <RotateCcw className="h-3.5 w-3.5" /> 10s
+        </Button>
+        <Button
+          variant="secondary"
+          size="sm"
+          onClick={togglePlay}
+          title={playing ? "Pause (Space)" : "Play (Space)"}
+          className="h-8 flex-1 gap-1.5 px-2 text-xs font-medium"
+        >
+          {playing ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
+          {playing ? "Pause" : "Play"}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => skipBy(10)}
+          title="Forward 10s (l)"
+          className="h-8 flex-1 gap-1 px-2 text-xs"
+        >
+          10s <RotateCw className="h-3.5 w-3.5" />
+        </Button>
+        {next && (
+          <Button
+            size="sm"
+            onClick={() => onSelect(next)}
+            title="Next video (→)"
+            className="h-8 gap-1 bg-[#e5484d] px-2.5 text-xs text-white hover:bg-[#d23c41]"
+          >
+            Next <SkipForward className="h-3.5 w-3.5" />
+          </Button>
+        )}
+      </div>
+
+      {/* Volume */}
+      <div className="mt-3 flex items-center gap-2">
+        <Button
+          variant="ghost"
+          size="icon"
+          onClick={toggleMute}
+          title={muted ? "Unmute (m)" : "Mute (m)"}
+          className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
+        >
+          {muted || volume === 0 ? (
+            <VolumeX className="h-4 w-4" />
+          ) : (
+            <Volume2 className="h-4 w-4" />
+          )}
+        </Button>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={muted ? 0 : volume}
+          onChange={(e) => changeVolume(Number(e.target.value))}
+          aria-label="Volume"
+          className="h-1.5 flex-1 cursor-pointer accent-[#e5484d]"
+        />
+        <span className="w-8 text-right font-mono text-[11px] text-muted-foreground">
+          {muted ? 0 : volume}%
+        </span>
+      </div>
+
+      {/* Playback speed */}
+      <div className="mt-3 flex items-center gap-1">
+        {SPEEDS.map((r) => (
+          <button
+            key={r}
+            type="button"
+            onClick={() => changeSpeed(r)}
+            className={cn(
+              "flex-1 rounded-md py-1 font-mono text-xs transition-colors",
+              speed === r
+                ? "bg-foreground text-background font-medium"
+                : "bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground"
+            )}
+          >
+            {r}×
+          </button>
+        ))}
+      </div>
+
+      {/* Secondary options */}
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t pt-3">
+        <Button
+          variant={captions ? "secondary" : "outline"}
+          size="sm"
+          onClick={toggleCaptions}
+          aria-pressed={captions}
+          title="Toggle captions"
+          className="h-7 gap-1.5 px-2.5 text-xs"
+        >
+          <Subtitles className="h-3.5 w-3.5" /> CC
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={toggleFullscreen}
+          title="Fullscreen (f)"
+          className="h-7 gap-1.5 px-2.5 text-xs"
+        >
+          {isFullscreen ? (
+            <Minimize className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize className="h-3.5 w-3.5" />
+          )}
+          Full
+        </Button>
+        <Button
+          variant={theater ? "secondary" : "outline"}
+          size="sm"
+          onClick={() => onTheaterChange(!theater)}
+          aria-pressed={theater}
+          title="Theater mode (t)"
+          className="h-7 gap-1.5 px-2.5 text-xs"
+        >
+          <RectangleHorizontal className="h-3.5 w-3.5" /> Theater
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={onToggleBookmark}
+          aria-pressed={bookmarked}
+          title={bookmarked ? "Remove from saved" : "Save for later"}
+          className={cn(
+            "h-7 gap-1.5 px-2.5 text-xs",
+            bookmarked && "border-[#e5484d]/50 text-[#e5484d] hover:text-[#e5484d]"
+          )}
+        >
+          {bookmarked ? (
+            <BookmarkCheck className="h-3.5 w-3.5" />
+          ) : (
+            <Bookmark className="h-3.5 w-3.5" />
+          )}
+          {bookmarked ? "Saved" : "Save"}
+        </Button>
+        <label className="ml-auto flex cursor-pointer items-center gap-1.5 text-xs text-muted-foreground">
+          <Switch
+            checked={autoplay}
+            onCheckedChange={onAutoplayChange}
+            aria-label="Autoplay next"
+          />
+          Autoplay
+        </label>
+      </div>
+    </div>
+  );
+
   return (
     <>
-      <div className="mx-auto flex max-w-[1700px] flex-wrap items-center gap-3 px-4 pb-3 pt-4">
+      <div className="mx-auto flex max-w-[1700px] items-center gap-3 px-4 pb-3 pt-4">
         <Button variant="ghost" size="sm" onClick={onBack} className="gap-2">
           <ArrowLeft className="h-4 w-4" /> Back
         </Button>
@@ -186,49 +662,6 @@ export function WatchView({
             {idx + 1} / {queue.length} in queue
           </span>
         )}
-        <div className="ml-auto flex items-center gap-3">
-          <label className="flex items-center gap-2 text-sm text-muted-foreground">
-            <Switch
-              checked={autoplay}
-              onCheckedChange={onAutoplayChange}
-              aria-label="Autoplay next"
-            />
-            Autoplay
-          </label>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={onToggleBookmark}
-            aria-pressed={bookmarked}
-            title={bookmarked ? "Remove from saved" : "Save for later"}
-            className={cn(
-              "gap-2",
-              bookmarked && "border-[#e5484d]/50 text-[#e5484d] hover:text-[#e5484d]"
-            )}
-          >
-            {bookmarked ? <BookmarkCheck className="h-4 w-4" /> : <Bookmark className="h-4 w-4" />}
-            {bookmarked ? "Saved" : "Save"}
-          </Button>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => onTheaterChange(!theater)}
-            aria-pressed={theater}
-            title="Theater mode (t)"
-            className="gap-2"
-          >
-            <RectangleHorizontal className="h-4 w-4" /> Theater
-          </Button>
-          {next && (
-            <Button
-              size="sm"
-              onClick={() => onSelect(next)}
-              className="gap-2 bg-[#e5484d] text-white hover:bg-[#d23c41]"
-            >
-              Next <SkipForward className="h-4 w-4" />
-            </Button>
-          )}
-        </div>
       </div>
 
       <div className={theater ? "pb-6" : "mx-auto max-w-[1700px] px-4 pb-4"}>
@@ -240,18 +673,119 @@ export function WatchView({
           }
         >
           <div className="min-w-0">
-            {/* Standard YouTube embed — the only child is the API mount div.
-                No overlays, no custom controls, nothing drawn on top. */}
+            {/* Player shell: clean video frame + minimal Play/Pause & progress bar */}
             <div
-              className={
-                theater
-                  ? "w-full overflow-hidden bg-black"
-                  : "aspect-video w-full overflow-hidden rounded-xl bg-black"
-              }
-              style={theater ? { height: "min(85vh, 56.25vw)" } : undefined}
+              ref={playerBoxRef}
+              onMouseMove={bumpFsBar}
+              className={cn(
+                "overflow-hidden bg-black",
+                isFullscreen
+                  ? "relative flex h-screen w-screen flex-col justify-center"
+                  : theater
+                    ? "w-full"
+                    : "rounded-xl"
+              )}
             >
-              <div ref={hostRef} className="h-full w-full" />
+              <div
+                className={cn(
+                  "relative isolate w-full overflow-hidden bg-black",
+                  isFullscreen ? "h-full flex-1" : theater ? "" : "aspect-video"
+                )}
+                style={
+                  !isFullscreen && theater
+                    ? { height: "min(82vh, 56.25vw)" }
+                    : undefined
+                }
+              >
+                {/* Oversize the YouTube iframe vertically by 140px top & bottom
+                    inside the overflow-hidden 16:9 frame: YouTube centers 16:9
+                    video with zero crop while pinning its top title bar and
+                    bottom "More videos" / link / YouTube overlay outside the
+                    visible box (on start, pause, and resume). */}
+                <div
+                  ref={hostRef}
+                  className="pointer-events-none absolute inset-x-0 z-0"
+                  style={{ top: "-140px", height: "calc(100% + 280px)" }}
+                />
+                {/* Pure transparent click shield — no veil, no YouTube hover
+                    chrome; single click toggles play/pause, double click
+                    toggles fullscreen. */}
+                <div
+                  role="button"
+                  tabIndex={-1}
+                  aria-label={playing ? "Pause video" : "Play video"}
+                  onClick={togglePlay}
+                  onDoubleClick={toggleFullscreen}
+                  className="absolute inset-0 z-10 cursor-pointer"
+                />
+              </div>
+
+              {/* Minimal player bar: ONLY Play/Pause + scrubbable progress bar + time */}
+              <div
+                className={cn(
+                  "z-20 flex items-center gap-3 bg-zinc-950/95 px-3 py-2 text-white transition-opacity duration-200",
+                  isFullscreen &&
+                    "absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 via-black/70 to-transparent px-5 pb-4 pt-8",
+                  isFullscreen && playing && !fsBarVisible && "pointer-events-none opacity-0"
+                )}
+              >
+                <button
+                  type="button"
+                  onClick={togglePlay}
+                  aria-label={playing ? "Pause" : "Play"}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-white/90 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  {playing ? (
+                    <Pause className="h-4 w-4 fill-current" />
+                  ) : (
+                    <Play className="h-4 w-4 translate-x-[1px] fill-current" />
+                  )}
+                </button>
+
+                <div
+                  ref={barRef}
+                  role="slider"
+                  aria-label="Seek"
+                  aria-valuemin={0}
+                  aria-valuemax={Math.round(dur)}
+                  aria-valuenow={Math.round(pos)}
+                  tabIndex={0}
+                  onPointerDown={onBarPointerDown}
+                  onPointerMove={onBarPointerMove}
+                  onPointerUp={onBarPointerUp}
+                  onKeyDown={(e) => {
+                    if (e.key === "ArrowLeft") {
+                      e.preventDefault();
+                      skipBy(-5);
+                    } else if (e.key === "ArrowRight") {
+                      e.preventDefault();
+                      skipBy(5);
+                    }
+                  }}
+                  className="group relative flex h-6 flex-1 cursor-pointer items-center touch-none select-none"
+                >
+                  <div className="relative h-1 w-full overflow-hidden rounded-full bg-white/20 transition-all group-hover:h-1.5">
+                    <div
+                      className="absolute inset-y-0 left-0 bg-white/30"
+                      style={{ width: `${bufPct}%` }}
+                    />
+                    <div
+                      className="absolute inset-y-0 left-0 bg-[#e5484d]"
+                      style={{ width: `${pct}%` }}
+                    />
+                  </div>
+                  <div
+                    className="pointer-events-none absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full bg-[#e5484d] opacity-0 shadow transition-opacity group-hover:opacity-100"
+                    style={{ left: `${pct}%` }}
+                  />
+                </div>
+
+                <span className="shrink-0 font-mono text-xs tabular-nums text-white/75">
+                  {fmtClock(pos)} / {fmtClock(dur)}
+                </span>
+              </div>
             </div>
+
             <h1
               className={cn(
                 "text-lg font-semibold leading-snug",
@@ -269,8 +803,6 @@ export function WatchView({
               <span className="font-medium text-foreground">
                 {video.up || chan?.n}
               </span>
-              {/* S/A/B/C/D earn their letter badge; tier R is the undifferentiated
-                  rest and reads as noise here — skip it. */}
               {chan?.tier && chan.tier !== "R" && (
                 <Badge
                   style={{
@@ -286,10 +818,11 @@ export function WatchView({
               {fmtAge(video.ts) && <span>{fmtAge(video.ts)}</span>}
               {fmtDur(video.d) && <span>{fmtDur(video.d)}</span>}
             </div>
+
+            {theater && <div className="mt-4 max-w-2xl px-4">{controlsPanel}</div>}
           </div>
 
           {theater ? (
-            // Theater: Up next becomes a horizontal strip below the player.
             <>
               <div className="mt-5 px-4">
                 <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
@@ -368,86 +901,89 @@ export function WatchView({
               )}
             </>
           ) : (
-            <div>
-              <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
-                Up next
-              </h2>
-              <ScrollArea className="h-[420px] rounded-xl lg:h-[calc(100vh-190px)]">
-                <div className="flex flex-col gap-1 pr-3">
-                  {upNext.map((u) => (
-                    <button
-                      key={u.id}
-                      onClick={() => onSelect(u)}
-                      className="flex gap-3 rounded-lg p-2 text-left hover:bg-accent"
-                    >
-                      <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-muted">
-                        <img
-                          src={thumbUrl(u.id)}
-                          alt=""
-                          loading="lazy"
-                          className="h-full w-full object-cover"
-                        />
-                        {fmtDur(u.d) && (
-                          <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
-                            {fmtDur(u.d)}
-                          </span>
-                        )}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="line-clamp-2 text-sm font-medium">
-                          {u.t}
+            <div className="flex flex-col gap-4">
+              {controlsPanel}
+              <div>
+                <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
+                  Up next
+                </h2>
+                <ScrollArea className="h-[420px] rounded-xl lg:h-[calc(100vh-370px)]">
+                  <div className="flex flex-col gap-1 pr-3">
+                    {upNext.map((u) => (
+                      <button
+                        key={u.id}
+                        onClick={() => onSelect(u)}
+                        className="flex gap-3 rounded-lg p-2 text-left hover:bg-accent"
+                      >
+                        <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-muted">
+                          <img
+                            src={thumbUrl(u.id)}
+                            alt=""
+                            loading="lazy"
+                            className="h-full w-full object-cover"
+                          />
+                          {fmtDur(u.d) && (
+                            <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
+                              {fmtDur(u.d)}
+                            </span>
+                          )}
                         </div>
-                        <div className="mt-0.5 text-xs text-muted-foreground">
-                          {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                        <div className="min-w-0">
+                          <div className="line-clamp-2 text-sm font-medium">
+                            {u.t}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-foreground">
+                            {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                          </div>
+                        </div>
+                      </button>
+                    ))}
+                    {upNext.length === 0 && (
+                      <p className="p-4 text-sm text-muted-foreground">
+                        End of queue.
+                      </p>
+                    )}
+                    {similar.length > 0 && (
+                      <div className="mt-3 border-t pt-3">
+                        <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
+                          More like this
+                        </h2>
+                        <div className="flex flex-col gap-1">
+                          {similar.map((u) => (
+                            <button
+                              key={u.id}
+                              onClick={() => onOpenSimilar(u)}
+                              className="flex gap-3 rounded-lg p-2 text-left hover:bg-accent"
+                            >
+                              <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-muted">
+                                <img
+                                  src={thumbUrl(u.id)}
+                                  alt=""
+                                  loading="lazy"
+                                  className="h-full w-full object-cover"
+                                />
+                                {fmtDur(u.d) && (
+                                  <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
+                                    {fmtDur(u.d)}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="min-w-0">
+                                <div className="line-clamp-2 text-sm font-medium">
+                                  {u.t}
+                                </div>
+                                <div className="mt-0.5 text-xs text-muted-foreground">
+                                  {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
+                                </div>
+                              </div>
+                            </button>
+                          ))}
                         </div>
                       </div>
-                    </button>
-                  ))}
-                  {upNext.length === 0 && (
-                    <p className="p-4 text-sm text-muted-foreground">
-                      End of queue.
-                    </p>
-                  )}
-                  {similar.length > 0 && (
-                    <div className="mt-3 border-t pt-3">
-                      <h2 className="mb-2 text-sm font-semibold text-muted-foreground">
-                        More like this
-                      </h2>
-                      <div className="flex flex-col gap-1">
-                        {similar.map((u) => (
-                          <button
-                            key={u.id}
-                            onClick={() => onOpenSimilar(u)}
-                            className="flex gap-3 rounded-lg p-2 text-left hover:bg-accent"
-                          >
-                            <div className="relative aspect-video w-36 shrink-0 overflow-hidden rounded-md bg-muted">
-                              <img
-                                src={thumbUrl(u.id)}
-                                alt=""
-                                loading="lazy"
-                                className="h-full w-full object-cover"
-                              />
-                              {fmtDur(u.d) && (
-                                <span className="absolute bottom-1 right-1 rounded bg-black/80 px-1 text-[10px] text-white">
-                                  {fmtDur(u.d)}
-                                </span>
-                              )}
-                            </div>
-                            <div className="min-w-0">
-                              <div className="line-clamp-2 text-sm font-medium">
-                                {u.t}
-                              </div>
-                              <div className="mt-0.5 text-xs text-muted-foreground">
-                                {metaJoin(chanName(u, channels), fmtViews(u.v), fmtAge(u.ts))}
-                              </div>
-                            </div>
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-                </div>
-              </ScrollArea>
+                    )}
+                  </div>
+                </ScrollArea>
+              </div>
             </div>
           )}
         </div>

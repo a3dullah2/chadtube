@@ -37,6 +37,7 @@ export interface PlayerOpts {
   autoplay?: boolean;
   /** Resume position in seconds (mapped to the standard `start` playerVar). */
   start?: number;
+  onReady?: () => void;
   onEnd?: () => void;
   onState?: (state: number) => void;
 }
@@ -49,6 +50,8 @@ export interface PlayerOpts {
 export function useYTPlayer(opts: PlayerOpts) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const playerRef = useRef<any>(null);
+  const readyRef = useRef(false);
+  const loadedIdRef = useRef<string | null>(null);
   const cbRef = useRef(opts);
   useEffect(() => {
     cbRef.current = opts;
@@ -57,6 +60,7 @@ export function useYTPlayer(opts: PlayerOpts) {
   useEffect(() => {
     let cancelled = false;
     let player: any = null;
+    readyRef.current = false;
     const host = hostRef.current;
     if (!host) return;
     const mount = document.createElement("div");
@@ -66,23 +70,48 @@ export function useYTPlayer(opts: PlayerOpts) {
 
     loadYTApi().then((YT) => {
       if (cancelled || !YT) return;
+      const initialId = cbRef.current.videoId;
+      loadedIdRef.current = initialId;
       player = new YT.Player(mount, {
         width: "100%",
         height: "100%",
-        videoId: cbRef.current.videoId,
-        // Privacy-enhanced embed: videos are served from
-        // youtube-nocookie.com so YouTube sets no tracking cookies for
-        // viewers who never interact with the player — matches the site's
-        // no-tracking ethos. Standard native controls otherwise.
+        videoId: initialId,
+        // Privacy-enhanced embed with native chrome hidden so ChadTube renders
+        // its own minimal play/pause + progress bar and puts all other controls
+        // in the sidebar away from the video frame.
         host: "https://www.youtube-nocookie.com",
         playerVars: {
           autoplay: cbRef.current.autoplay ? 1 : 0,
+          controls: 0,
+          disablekb: 1,
+          fs: 0,
+          iv_load_policy: 3,
+          modestbranding: 1,
+          rel: 0,
           playsinline: 1,
           ...(cbRef.current.start
             ? { start: Math.floor(cbRef.current.start) }
             : {}),
         },
         events: {
+          onReady: () => {
+            if (cancelled) return;
+            readyRef.current = true;
+            cbRef.current.onReady?.();
+            // If the user switched videos before onReady fired, catch up now.
+            const want = cbRef.current;
+            if (want.videoId !== loadedIdRef.current && typeof player?.loadVideoById === "function") {
+              loadedIdRef.current = want.videoId;
+              try {
+                player.loadVideoById({
+                  videoId: want.videoId,
+                  startSeconds: want.start ? Math.floor(want.start) : 0,
+                });
+              } catch {
+                /* noop */
+              }
+            }
+          },
           onStateChange: (e: any) => {
             cbRef.current.onState?.(e.data);
             if (e.data === 0) cbRef.current.onEnd?.();
@@ -94,6 +123,8 @@ export function useYTPlayer(opts: PlayerOpts) {
 
     return () => {
       cancelled = true;
+      readyRef.current = false;
+      loadedIdRef.current = null;
       try {
         player?.destroy?.();
       } catch {
@@ -104,20 +135,24 @@ export function useYTPlayer(opts: PlayerOpts) {
     };
   }, []);
 
-  // Swap videos without remounting the player.
+  // Swap videos without remounting the player, preserving resume startSeconds.
   const vidRef = useRef(opts.videoId);
   useEffect(() => {
     if (vidRef.current === opts.videoId) return;
     vidRef.current = opts.videoId;
     const p = playerRef.current;
-    if (p && typeof p.loadVideoById === "function") {
+    if (readyRef.current && p && typeof p.loadVideoById === "function") {
+      loadedIdRef.current = opts.videoId;
       try {
-        p.loadVideoById(opts.videoId);
+        p.loadVideoById({
+          videoId: opts.videoId,
+          startSeconds: opts.start ? Math.floor(opts.start) : 0,
+        });
       } catch {
         /* not ready yet */
       }
     }
-  }, [opts.videoId]);
+  }, [opts.videoId, opts.start]);
 
   return { hostRef, playerRef };
 }

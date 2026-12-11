@@ -47,11 +47,8 @@ export async function GET(req: Request) {
     return new Response(null, { status: 304, headers: base });
   }
 
-  const acceptsGzip = (req.headers.get("accept-encoding") ?? "").includes("gzip");
-  if (acceptsGzip) {
-    return new Response(new Uint8Array(payload.gz), {
-      headers: { ...base, "Content-Encoding": "gzip", "Content-Length": String(payload.gz.length) },
-    });
-  }
+  // Let Next.js / Vercel CDN handle transport compression (gzip/br) once —
+  // manually returning Content-Encoding: gzip causes double-compression in
+  // Next.js 16's dev/standalone server.
   return new Response(new Uint8Array(payload.body), { headers: base });
 }

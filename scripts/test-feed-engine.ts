@@ -11,11 +11,15 @@
  *
  * Run with bun (runs TS natively):  bun scripts/test-feed-engine.ts
  */
-import { readFile } from "fs/promises";
+import { readFileSync } from "fs";
 import path from "path";
+import { fileURLToPath } from "url";
+import * as ranking from "../src/components/tube/ranking";
+import type { Vid } from "../src/components/tube/types";
+import * as utils from "../src/components/tube/utils";
 
-const root = path.join(import.meta.dir, "..");
-const raw = JSON.parse(await readFile(path.join(root, "src/data/videos.json"), "utf8"));
+const root = fileURLToPath(new URL("..", import.meta.url));
+const raw = JSON.parse(readFileSync(path.join(root, "src/data/videos.json"), "utf8"));
 
 // Minimal re-implementation of library.ts's clean (dedupe + shorts filter) —
 // the API route applies the same rules server-side before the client ever
@@ -24,7 +28,6 @@ const isShort = (t: unknown, d: unknown) =>
   (typeof t === "string" && /#shorts/i.test(t)) ||
   (typeof d === "number" && d > 0 && d <= 60);
 
-type Vid = { id: string; t: string; c: number; up?: string; v?: number; ts?: number; d?: number };
 let seen = new Set<string>();
 const videos: Vid[] = [];
 const chanByIdx: Record<string, any>[] = [];
@@ -41,10 +44,6 @@ const check = (name: string, ok: boolean, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"}  ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures++;
 };
-
-// ---- import the real engine (bun executes TS natively) ----
-const ranking = await import(path.join(root, "src/components/tube/ranking.ts"));
-const utils = await import(path.join(root, "src/components/tube/utils.ts"));
 
 const tierOf = (v: Vid) => (chanByIdx[v.c]?.tier as string | undefined) ?? "R";
 const medians = ranking.channelMedianViews(videos);

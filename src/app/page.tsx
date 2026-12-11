@@ -83,7 +83,7 @@ export default async function Home({ searchParams }: { searchParams: SearchParam
           alternateName: "your personal nerd TV",
           url: SITE_URL,
           description:
-            "A hand-curated video site: 333 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
+            "A hand-curated video site: 345 channels, thousands of videos, one transparent ranking and a live feed of new uploads.",
         };
 
   return (

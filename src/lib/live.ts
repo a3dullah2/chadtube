@@ -140,11 +140,6 @@ async function sweep(): Promise<SweepResult> {
   const [channels, maxTs] = await Promise.all([getChannelRefs(), getLibraryMaxTs()]);
   const since = Math.max(0, maxTs - OVERLAP_SECS);
 
-  const idxByCid = new Map<string, number>();
-  channels.forEach((c, i) => {
-    if (!idxByCid.has(c.cid)) idxByCid.set(c.cid, i);
-  });
-
   const seen = new Set<string>();
   const videos: LiveVideo[] = [];
   let ok = 0;
@@ -171,14 +166,12 @@ async function sweep(): Promise<SweepResult> {
         for (const e of parseFeed(xml)) {
           if (e.ts <= cutoff || seen.has(e.id)) continue;
           if (SHORTS_TITLE.test(e.t)) continue;
-          const c = idxByCid.get(ch.cid);
-          if (c === undefined) continue;
           seen.add(e.id);
           videos.push({
             id: e.id,
             t: e.t,
             v: e.v,
-            c,
+            c: ch.idx,
             ts: e.ts,
             d: 0,
             // Playlist feed entries carry their real uploader in <author> —
